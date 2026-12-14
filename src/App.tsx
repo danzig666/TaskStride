@@ -282,14 +282,15 @@ export default function App() {
     const describe = (error: unknown) => {
       if (!(error instanceof GoogleApiError)) return error instanceof Error ? error.message : m.couldNotSave
       if (!error.status) return m.cleanupNetwork
-      const reason = error.rateLimited ? m.cleanupLimit : error.status === 401 ? m.reconnect :
+      const reason = error.dailyLimit ? m.cleanupDaily : error.rateLimited ? m.cleanupLimit : error.status === 401 ? m.reconnect :
         error.status === 403 ? m.cleanupDenied : error.status >= 500 ? m.cleanupServer : error.message
-      return `${reason} (HTTP ${error.status})`
+      const codes = error.reasons.join(', ')
+      return `${reason} (HTTP ${error.status}${codes ? ' · ' + codes : ''})`
     }
-    const progress = ({ done, missing, retryMs }: BatchProgress) => [
+    const progress = ({ done, missing, retryMs, throttled }: BatchProgress) => [
       m.cleanupProgress.replace('{done}', String(done)).replace('{total}', String(plan.length)),
       missing > 0 && m.cleanupMissing.replace('{count}', String(missing)),
-      retryMs > 0 && m.cleanupWait.replace('{seconds}', String(Math.ceil(retryMs / 1000))),
+      retryMs > 0 && (throttled ? m.cleanupThrottle : m.cleanupWait).replace('{seconds}', String(Math.ceil(retryMs / 1000))),
     ].filter(Boolean).join(' · ')
     const report = (message: string, failed = false) => {
       setCleanupStatus({ message, failed })

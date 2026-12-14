@@ -41,7 +41,7 @@ it('honours Retry-After and retries only the throttled request', async () => {
   const result = deleteBatch([task('a'), task('b')], new GoogleTasksRepository(() => 'token'), report)
   await vi.advanceTimersByTimeAsync(2999)
   expect(fetchMock).toHaveBeenCalledTimes(2)
-  expect(report).toHaveBeenCalledWith({ done: 1, missing: 0, retryMs: 3000 })
+  expect(report).toHaveBeenCalledWith({ done: 1, missing: 0, retryMs: 3000, throttled: true })
   await vi.advanceTimersByTimeAsync(1)
   expect((await result).done).toBe(2)
   expect(fetchMock.mock.calls[2][0]).toMatch(/tasks\/a$/)
@@ -61,5 +61,51 @@ it.each([0, 429, 503])('limits retries on persistent error %i', async status => 
   const result = deleteBatch([task('a')], { deleteTask: remove }, vi.fn())
   await vi.runAllTimersAsync()
   expect(await result).toMatchObject({ done: 0, error: { status } })
+  expect(remove).toHaveBeenCalledTimes(5)
+})
+
+it('finishes 638 tasks when Google rejects a burst after 120 writes for one minute', async () => {
+  vi.useFakeTimers()
+  const plan = Array.from({ length: 638 }, (_, i) => task(String(i)))
+  const deleted = new Set<string>()
+  const started = Date.now()
+  const report = vi.fn()
+  const result = deleteBatch(plan, {
+    async deleteTask(_, id) {
+      if (deleted.size >= 120 && Date.now() - started < 60000) {
+        throw new GoogleApiError(403, 'denied', { error: { errors: [{ reason: 'forbidden' }] } })
+      }
+      expect(deleted.has(id)).toBe(false)
+      deleted.add(id)
+    },
+  }, report)
+  await vi.advanceTimersByTimeAsync(64000)
+  expect(deleted.size).toBe(120)
+  expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ done: 120, retryMs: 1000 }))
+  await vi.runAllTimersAsync()
+  expect(await result).toEqual({ done: 638, missing: 0, retryMs: 0 })
+  expect(deleted.size).toBe(638)
+})
+
+it.each([
+  { details: [{ reason: 'RATE_LIMIT_EXCEEDED' }] },
+  { errors: [{ reason: 'quotaExceeded' }] },
+  { status: 'RESOURCE_EXHAUSTED' },
+  { message: 'Quota exceeded for requests per minute' },
+])('recognizes temporary Google quota responses %j', error => {
+  expect(new GoogleApiError(403, 'denied', { error }).rateLimited).toBe(true)
+})
+
+it.each([
+  { errors: [{ reason: 'dailyLimitExceeded' }] },
+  { details: [{ reason: 'QUOTA_EXCEEDED' }], message: 'Requests per day exhausted' },
+  { errors: [{ reason: 'insufficientPermissions' }] },
+  { details: [{ reason: 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' }] },
+])('stops without retry on explicit daily limits or permissions %j', async error => {
+  const denied = new GoogleApiError(403, 'denied', { error })
+  const remove = vi.fn(async (_: string, id: string) => { if (id === '4') throw denied })
+  const plan = Array.from({ length: 5 }, (_, i) => task(String(i)))
+  const result = await deleteBatch(plan, { deleteTask: remove }, vi.fn())
+  expect(result.error).toBe(denied)
   expect(remove).toHaveBeenCalledTimes(5)
 })

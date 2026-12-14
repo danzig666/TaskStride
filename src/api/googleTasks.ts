@@ -5,11 +5,29 @@ const API_ROOT = 'https://tasks.googleapis.com/tasks/v1'
 export class GoogleApiError extends Error {
   constructor(public status: number, message: string, public details?: unknown, public retryAfterMs = 0) { super(message) }
   get reconnectRequired() { return this.status === 401 }
+  // Google uses both the legacy errors array and google.rpc.ErrorInfo.
+  get reasons(): string[] {
+    const body = (this.details as { error?: { errors?: unknown; details?: unknown; status?: string } })?.error
+    const reasons = [body?.errors, body?.details].flatMap(items => Array.isArray(items) ? items : [])
+      .map(item => item?.reason).filter((value): value is string => typeof value === 'string' && /^[a-zA-Z0-9_.-]{1,80}$/.test(value))
+    if (body?.status === 'RESOURCE_EXHAUSTED') reasons.push(body.status)
+    return [...new Set(reasons)]
+  }
+  private get limitText() {
+    const message = (this.details as { error?: { message?: unknown } })?.error?.message
+    return [...this.reasons, typeof message === 'string' ? message : ''].join(' ').replace(/_/g, '')
+  }
+  get dailyLimit() {
+    return (this.status === 403 || this.status === 429) && /daily|per day|\/day/i.test(this.limitText)
+  }
   get rateLimited() {
-    const details = this.details as { error?: { errors?: { reason?: string }[] } } | undefined
-    const reasons = details?.error?.errors
-    return this.status === 429 || (this.status === 403 && Array.isArray(reasons) &&
-      reasons.some(item => item?.reason === 'rateLimitExceeded' || item?.reason === 'userRateLimitExceeded'))
+    return !this.dailyLimit && (this.status === 429 || (this.status === 403 &&
+      /rate ?limit|quota|resource ?exhausted|too many requests/i.test(this.limitText)))
+  }
+  get ambiguousForbidden() {
+    return this.status === 403 && !this.dailyLimit && !this.rateLimited &&
+      this.reasons.every(reason => reason.toLowerCase() === 'forbidden') &&
+      !/insufficient|permission|access denied|not authorized|disabled/i.test(this.limitText)
   }
 }
 
