@@ -47,7 +47,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, [tabindex]:fo
 .view-header .task-filter { margin-left: auto; width: min(240px, 42%); }.task-filter { min-height: 34px; color: var(--muted); display: flex; align-items: center; gap: 7px; padding: 0 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); }.task-filter > svg { width: 14px; flex: 0 0 auto; }.task-filter input { min-width: 0; flex: 1; border: 0; outline: 0; background: transparent; color: var(--ink); font-size: 12px; }.task-filter button { width: 24px; height: 24px; display: grid; place-items: center; color: var(--muted); }.task-filter button svg { width: 13px; }
 .task-list { order: 3; flex: 1; min-height: 0; width: 100%; max-width: 748px; margin: 0 auto; padding: 0 8px 100px; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
 .virtual-task-list { position: relative; width: 100%; }.virtual-task-row { position: absolute; top: 0; left: 0; width: 100%; }.virtual-task-row .task-row { border-top-color: var(--border); border-radius: 0; }.virtual-task-row[data-index="0"] .task-row:not(.selected) { border-top-color: transparent; }
-.task-row { position: relative; display: grid; grid-template-columns: 26px minmax(0,1fr) 28px; gap: 11px; padding: 15px 12px; border-radius: 11px; border: 1px solid transparent; cursor: pointer; transition: background .16s ease, border-color .16s ease, transform .16s ease; }
+.task-row { position: relative; display: grid; grid-template-columns: 26px minmax(0,1fr) 28px; gap: 11px; padding: 15px 12px; border-radius: 11px; border: 1px solid transparent; cursor: default; transition: background .16s ease, border-color .16s ease, transform .16s ease; }
 .sortable-task { position: relative; touch-action: manipulation; }
 .sortable-task.is-dragging { z-index: 2; user-select: none; }
 .sortable-task.is-dragging .task-row { background: var(--surface-2); border-color: var(--border); border-radius: 11px; box-shadow: 0 10px 28px rgba(24,25,30,.16); }
@@ -104,19 +104,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, [tabindex]:fo
 .task-title-edit:disabled { cursor: default; }
 .task-row .row-menu { opacity: 1; display: grid; place-items: center; padding: 0; width: 36px; min-height: 40px; margin-inline: -4px; border-radius: 9px; }
 .task-row .row-menu:hover { color: var(--accent); background: var(--accent-soft); }
-.task-row .row-menu:disabled, .inline-edit button:disabled { opacity: .45; cursor: default; }
-.inline-edit { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px; margin-block: 4px; border: 1px solid var(--focus); border-radius: 12px; background: var(--surface-2); color: var(--ink); font-size: 14px; cursor: auto; user-select: text; }
-.inline-edit input, .inline-edit textarea { min-width: 0; padding: 9px; background: var(--surface); color: inherit; border: 1px solid var(--border); border-radius: 7px; }
-.inline-edit > input { font-weight: 600; }
-.inline-edit textarea { resize: vertical; line-height: 1.4; }
-.inline-edit > div { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
-.inline-edit input[type="date"] { margin-right: auto; max-width: 100%; }
-.inline-edit button { min-height: 40px; padding: 0 11px; display: inline-flex; gap: 5px; align-items: center; border-radius: 8px; font-weight: 600; }
-.inline-edit button[type="submit"] { background: var(--accent); color: var(--surface); }
-.inline-edit button[type="button"]:hover { background: var(--accent-soft); }
-.inline-edit [role="alert"] { color: var(--danger); }
-@media (max-width: 480px) {
-  .inline-edit input, .inline-edit textarea { font-size: 16px; }
-  .inline-edit input[type="date"] { width: 100%; }
-  .inline-edit button { flex: 1; justify-content: center; min-height: 44px; }
-}
+.inline-title { display: block; width: 100%; min-width: 0; padding: 0; border: 0; border-radius: 3px; background: var(--surface); color: var(--ink); font: inherit; }
+.inline-title:focus { outline: 2px solid var(--focus); outline-offset: 2px; }
+.title-error { font-size: 12px; color: var(--danger); }
+@media (max-width: 767px) { .inline-title { font-size: 16px; } }

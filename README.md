@@ -18,7 +18,7 @@ TaskStride is a responsive, installable frontend for Google Tasks. It talks dire
 
 - All tasks is the default, top navigation view, with Today, Upcoming, No date, Completed, and Assigned views available below it.
 - Fast task creation, completion, editing, deletion with Undo, date-only due dates, notes, subtasks, manual ordering, and cross-list movement.
-- Click a task title to edit the title, notes and due date in place. The pencil opens task details. Press Enter in the title or Ctrl/Cmd+Enter in the notes to save. Escape cancels the edit.
+- Click a title to rename it in place. Click away or press Enter to save. Escape cancels. Only the pencil opens the details panel for notes, dates and subtasks.
 - Manual ordering by dragging a row anywhere on its surface: a mouse starts a drag after a few pixels of travel, touch after a short hold so swiping still scrolls, and a keyboard activator on each row covers assistive technology.
 - On phones the task composer is summoned by the add button in the bottom bar instead of permanently occupying the top of the list.
 - Typed Google Tasks adapter with pagination, PATCH updates, task/list CRUD, move semantics, clear-completed support, and friendly API errors.

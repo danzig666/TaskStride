@@ -103,14 +103,14 @@ export default function App() {
     // A previous save can finish after the user starts editing another row.
     setEditingId(current => open ? id : current === id ? undefined : current)
   }, [selectTask])
-  const saveRow = useCallback(async (task: TaskWithList, patch: TaskPatch) => {
-    const saved = await repository.patchTask(task.taskListId, task.id, patch)
+  const saveRow = useCallback(async (task: TaskWithList, title: string) => {
+    const saved = await repository.patchTask(task.taskListId, task.id, { title })
     await queryClient.cancelQueries({ queryKey: workspaceKey })
     queryClient.setQueryData<WorkspaceData>(workspaceKey, current => current && ({
       ...current,
       tasks: current.tasks.map(item => item.id === task.id ? {
-        ...item, ...patch, ...saved, due: patch.due === null ? undefined : saved.due ?? patch.due ?? item.due,
-      } as TaskWithList : item),
+        ...item, title: saved.title, updated: saved.updated ?? item.updated,
+      } : item),
     }))
     void queryClient.invalidateQueries({ queryKey: workspaceKey })
   }, [queryClient])
@@ -449,7 +449,7 @@ export default function App() {
     const handler = (event: KeyboardEvent) => {
       const editable = (event.target as HTMLElement)?.matches('input, textarea, [contenteditable="true"]')
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); setCommandOpen(true); return }
-      if (editable) return
+      if (editable || (['Enter', ' '].includes(event.key) && (event.target as HTMLElement)?.closest?.('.task-row button, .task-row a'))) return
       if (event.key === '/') { event.preventDefault(); setSearchOpen(true); setTimeout(() => document.querySelector<HTMLInputElement>('[data-global-search]')?.focus(), 0) }
       else if (['n', 'q'].includes(event.key.toLowerCase())) focusComposer()
       else if (event.key === '?') setShortcutsOpen(true)
@@ -526,22 +526,22 @@ type TaskRowProps = {
   editing: boolean
   canEdit: boolean
   onEdit: (id: string, open: boolean) => void
-  onSave: (task: TaskWithList, patch: TaskPatch) => Promise<void>
+  onSave: (task: TaskWithList, title: string) => Promise<void>
   task: TaskWithList; selected: boolean; showList: boolean; subtasks: GoogleTask[]; onSelectTask: (taskId: string) => void; onToggleTask: (task: TaskWithList) => void; dragHandle?: React.ReactNode }
 
 const TaskRow = memo(function TaskRow({ task, selected, showList, subtasks, onSelectTask, onToggleTask, dragHandle, editing, canEdit, onEdit, onSave }: TaskRowProps) {
   const locale = useUiStore((store) => store.locale); const m = messages[locale]
-  if (editing) return <InlineTaskEditor task={task} locale={locale} disabled={!canEdit} onSave={onSave} onClose={() => onEdit(task.id, false)} />
   const completedChildren = subtasks.filter((item) => item.status === 'completed').length
   const emailLink = task.links?.find((item) => item.type === 'email' && item.link && /^https?:\/\//i.test(item.link))
   const dueLabel = formatDue(task.due, new Date(), locale === 'hu' ? huLocale : enUS); const localizedDue = dueLabel === 'Today' ? m.today : dueLabel === 'Tomorrow' ? (locale === 'hu' ? 'Holnap' : 'Tomorrow') : dueLabel === 'Yesterday' ? (locale === 'hu' ? 'Tegnap' : 'Yesterday') : dueLabel
   const updatedAt = task.updated ? new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(task.updated)) : undefined
-  return <article className={`task-row ${selected ? 'selected' : ''} ${task.status === 'completed' ? 'is-complete' : ''}`} onClick={() => onSelectTask(task.id)} tabIndex={0} onKeyDown={event => { if (event.key === 'Enter' && event.target === event.currentTarget) { event.stopPropagation(); onSelectTask(task.id) } }}>
+  return <article className={`task-row ${selected ? 'selected' : ''} ${task.status === 'completed' ? 'is-complete' : ''}`}>
     {dragHandle}<button className="check" onClick={(event) => { event.stopPropagation(); onToggleTask(task) }} aria-label={`${task.status === 'completed' ? m.markIncomplete : m.complete} ${task.title}`}>{task.status === 'completed' && <Check />}</button>
     <div className="task-copy"><div className="task-title-line"><strong>
+      {editing ? <InlineTaskEditor task={task} locale={locale} onSave={onSave} onClose={() => onEdit(task.id, false)} /> :
       <button className="task-title-edit" aria-label={`${m.editTask}: ${task.title}`} title={m.editTask} disabled={!canEdit}
         onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation() }}
-        onClick={event => { event.stopPropagation(); onEdit(task.id, true) }}>{task.title}</button>
+        onClick={event => { event.stopPropagation(); onEdit(task.id, true) }}>{task.title}</button>}
     </strong>{emailLink?.link && <a className="task-email-link" draggable={false} href={emailLink.link} target="_blank" rel="noopener noreferrer" title={emailLink.description ?? m.openEmail} aria-label={`${m.openEmail}: ${emailLink.description ?? task.title}`} onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}><Mail /><span>{emailLink.description?.trim() || 'Gmail'}</span></a>}</div>{task.notes && <p>{task.notes}</p>}<div className="meta">{task.due && <span className={`due ${isOverdue(task.due) ? 'overdue' : dueLabel === 'Today' ? 'today' : ''}`}><CalendarDays />{localizedDue}</span>}{showList && <span>{task.taskListTitle}</span>}{updatedAt && <time dateTime={task.updated} title={task.updated}>{m.updated} {updatedAt}</time>}{subtasks.length > 0 && <span>{completedChildren}/{subtasks.length} {m.subtasks.toLocaleLowerCase(locale)}</span>}{task.assignmentInfo && <span className="source-badge">{task.assignmentInfo.surfaceType === 'DOCUMENT' ? 'Docs' : m.assigned}</span>}</div></div>
     <button className="row-menu" aria-label={`${m.taskDetails}: ${task.title}`} title={m.taskDetails}
       onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') event.stopPropagation() }} onMouseDown={event => event.stopPropagation()} onTouchStart={event => event.stopPropagation()}
@@ -581,11 +581,13 @@ type TaskDetailsProps = {
 
 function TaskDetails({ task, parentTask, lists, subtasks, onClose, onToggle, onPatch, onDelete, onMove, onCreateSubtask, onToggleSubtask, onRenameSubtask, onDeleteSubtask, onOpenTask }: TaskDetailsProps) {
   const locale = useUiStore((store) => store.locale); const m = messages[locale]
-  const [title, setTitle] = useState(task.title); const [notes, setNotes] = useState(task.notes ?? ''); const [subtaskTitle, setSubtaskTitle] = useState('')
+  const [draftTitle, setTitle] = useState<string>()
+  const title = draftTitle ?? task.title
+  const [notes, setNotes] = useState(task.notes ?? ''); const [subtaskTitle, setSubtaskTitle] = useState('')
   const links = (task.links ?? []).filter((item): item is typeof item & { link: string } => Boolean(item.link && /^https?:\/\//i.test(item.link)))
   return <aside className="details"><div className="detail-toolbar"><span>{m.taskDetails}</span><div>{task.webViewLink && <button aria-label={m.openGoogle} onClick={() => window.open(task.webViewLink, '_blank', 'noopener,noreferrer')}><ArrowUpRight /></button>}<button className="mobile-close" onClick={onClose} aria-label={m.closePanel}><X /></button></div></div><div className="detail-content">
     {parentTask && <button className="parent-link" onClick={() => onOpenTask(parentTask.id)}><ChevronLeft /> <span>{parentTask.title}</span></button>}
-    <div className="detail-title"><button className="check" onClick={onToggle} aria-label={m.toggleCompletion}>{task.status === 'completed' && <Check />}</button><textarea value={title} onChange={(event) => setTitle(event.target.value)} onBlur={() => title.trim() && title !== task.title && onPatch({ title: title.trim() })} aria-label={m.taskDetails} rows={2} /></div>
+    <div className="detail-title"><button className="check" onClick={onToggle} aria-label={m.toggleCompletion}>{task.status === 'completed' && <Check />}</button><textarea value={title} onChange={(event) => setTitle(event.target.value)} onBlur={() => { if (title.trim() && title !== task.title) onPatch({ title: title.trim() }); setTitle(undefined) }} aria-label={m.taskDetails} rows={2} /></div>
     <div className="field-row"><span className="field-icon"><CalendarDays /></span><label><small>{m.dueDate}</small><input type="date" value={dueToDateKey(task.due) ?? ''} onChange={(event) => onPatch({ due: event.target.value ? dateKeyToGoogleDue(event.target.value) : null })} /></label></div>
     <div className="field-row"><span className="field-icon"><Inbox /></span><label><small>{m.list}</small><select value={task.taskListId} onChange={(event) => onMove(event.target.value)} disabled={Boolean(task.recurrence?.length)}>{lists.map((list) => <option key={list.id} value={list.id}>{list.title}</option>)}</select></label></div>
     {task.assignmentInfo && <div className="origin-block"><Inbox /><span><small>{m.assignedFrom} {task.assignmentInfo.surfaceType === 'DOCUMENT' ? 'Google Docs' : 'Google Chat'}</small>{task.assignmentInfo.linkToTask && <button onClick={() => window.open(task.assignmentInfo!.linkToTask, '_blank', 'noopener,noreferrer')}>{m.openSource} <ArrowUpRight /></button>}</span></div>}
