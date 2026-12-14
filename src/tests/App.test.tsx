@@ -32,9 +32,9 @@ describe('TaskStride UI', () => {
   it('shows live progress while tasks are synchronizing', async () => { renderApp(); expect(await screen.findByRole('status', { name: 'Syncing…' })).toBeInTheDocument(); expect(await screen.findByRole('heading', { name: /^All tasks \(\d+\)$/ })).toBeInTheDocument() })
   it('opens on All tasks and keeps it first in navigation', async () => { renderApp(); expect(await screen.findByRole('heading', { name: /^All tasks \(\d+\)$/ })).toBeInTheDocument(); const buttons = screen.getByRole('navigation', { name: 'Smart views' }).querySelectorAll('button'); expect(buttons[0]).toHaveTextContent('All tasks') })
   it('quick-adds a task without opening its details', async () => { const user = userEvent.setup(); renderApp(); const input = await screen.findByRole('textbox', { name: 'Add a task' }); await waitFor(() => expect(input).toBeEnabled()); await user.type(input, 'Plan next week{Enter}'); expect(await screen.findByText('Plan next week')).toBeInTheDocument(); expect(screen.queryByRole('textbox', { name: 'Task details' })).not.toBeInTheDocument() })
-  it('opens task details', async () => { const user = userEvent.setup(); renderApp(); await user.click(await screen.findByText('Review Q4 product brief')); expect(screen.getByText('Task details')).toBeInTheDocument(); expect(screen.getByRole('textbox', { name: 'Task details' })).toHaveValue('Review Q4 product brief') })
-  it('uses mobile browser history to close task details on Back', async () => { mockPhone(); const pushState = vi.spyOn(window.history, 'pushState'); const user = userEvent.setup(); renderApp(); await user.click(await screen.findByText('Review Q4 product brief')); expect(pushState).toHaveBeenCalled(); expect(screen.getByText('Task details')).toBeInTheDocument(); window.dispatchEvent(new PopStateEvent('popstate', { state: null })); await waitFor(() => expect(screen.queryByText('Task details')).not.toBeInTheDocument()) })
-  it('shows attached Gmail and generic links in task details', async () => { const user = userEvent.setup(); renderApp(); await user.click(await screen.findByText('Review Q4 product brief')); const gmailLink = screen.getAllByRole('link', { name: /Product brief discussion/ }).find((item) => item.closest('.links-block')); expect(gmailLink).toHaveAttribute('href', 'https://mail.google.com/mail/#all/example'); expect(gmailLink).toHaveTextContent('Gmail'); expect(screen.getByRole('link', { name: /Product specification/ })).toHaveAttribute('href', 'https://example.com/specification') })
+  it('opens task details', async () => { const user = userEvent.setup(); renderApp(); await user.click(await screen.findByRole('button', { name: 'Task details: Review Q4 product brief' })); expect(screen.getByText('Task details')).toBeInTheDocument(); expect(screen.getByRole('textbox', { name: 'Task details' })).toHaveValue('Review Q4 product brief') })
+  it('uses mobile browser history to close task details on Back', async () => { mockPhone(); const pushState = vi.spyOn(window.history, 'pushState'); const user = userEvent.setup(); renderApp(); await user.click(await screen.findByRole('button', { name: 'Task details: Review Q4 product brief' })); expect(pushState).toHaveBeenCalled(); expect(screen.getByText('Task details')).toBeInTheDocument(); window.dispatchEvent(new PopStateEvent('popstate', { state: null })); await waitFor(() => expect(screen.queryByText('Task details')).not.toBeInTheDocument()) })
+  it('shows attached Gmail and generic links in task details', async () => { const user = userEvent.setup(); renderApp(); await user.click(await screen.findByRole('button', { name: 'Task details: Review Q4 product brief' })); const gmailLink = screen.getAllByRole('link', { name: /Product brief discussion/ }).find((item) => item.closest('.links-block')); expect(gmailLink).toHaveAttribute('href', 'https://mail.google.com/mail/#all/example'); expect(gmailLink).toHaveTextContent('Gmail'); expect(screen.getByRole('link', { name: /Product specification/ })).toHaveAttribute('href', 'https://example.com/specification') })
   it('shows the Google updated timestamp in task rows', async () => { renderApp(); const title = await screen.findByText('Review Q4 product brief'); expect(title.closest('article')).toHaveTextContent('Updated') })
   it('shows a clickable email icon and link text in the task row', async () => { renderApp(); const title = await screen.findByText('Review Q4 product brief'); const link = title.closest('article')?.querySelector<HTMLAnchorElement>('.task-email-link'); expect(link).toHaveAttribute('href', 'https://mail.google.com/mail/#all/example'); expect(link).toHaveAttribute('target', '_blank'); expect(link).toHaveTextContent('Product brief discussion') })
   it('opens search and finds cached tasks', async () => { const user = userEvent.setup(); renderApp(); await screen.findAllByText('Review Q4 product brief'); await user.keyboard('/'); const search = screen.getByPlaceholderText('Search title, notes, or list…'); await user.type(search, 'dentist'); expect(screen.getAllByText('Book dentist appointment').length).toBeGreaterThan(0) })
@@ -67,7 +67,7 @@ describe('TaskStride UI', () => {
     const repo = repositoryState.current as import('../api/mockTasks').MockTasksRepository
     const patch = vi.spyOn(repo, 'patchTask')
     renderApp()
-    await user.click(await screen.findByRole('button', { name: 'Edit task: Book dentist appointment' }))
+    await user.click(await screen.findByText('Book dentist appointment'))
     const title = screen.getByLabelText('Task title')
     expect(title).toHaveFocus()
     await user.clear(title)
@@ -155,7 +155,7 @@ describe('TaskStride UI', () => {
   it('completes, renames and deletes subtasks from the parent task', async () => {
     const user = userEvent.setup()
     renderApp()
-    await user.click(await screen.findByText('Review Q4 product brief'))
+    await user.click(await screen.findByRole('button', { name: 'Task details: Review Q4 product brief' }))
 
     await user.click(screen.getByRole('button', { name: 'Complete Collect launch questions' }))
     expect(await screen.findByRole('button', { name: 'Mark incomplete Collect launch questions' })).toBeInTheDocument()
@@ -174,7 +174,7 @@ describe('TaskStride UI', () => {
   it('adds a subtask without reloading or closing the panel', async () => {
     const user = userEvent.setup()
     renderApp()
-    await user.click(await screen.findByText('Review Q4 product brief'))
+    await user.click(await screen.findByRole('button', { name: 'Task details: Review Q4 product brief' }))
 
     await user.type(screen.getByPlaceholderText('Add subtask'), 'Draft rollout plan{Enter}')
 
@@ -185,7 +185,7 @@ describe('TaskStride UI', () => {
   it('opens a subtask and returns to its parent', async () => {
     const user = userEvent.setup()
     renderApp()
-    await user.click(await screen.findByText('Review Q4 product brief'))
+    await user.click(await screen.findByRole('button', { name: 'Task details: Review Q4 product brief' }))
 
     await user.click(screen.getByRole('button', { name: 'Open subtask: Collect launch questions' }))
     expect(screen.getByRole('textbox', { name: 'Task details' })).toHaveValue('Collect launch questions')
@@ -236,7 +236,7 @@ describe('TaskStride UI', () => {
     mockTablet()
     const user = userEvent.setup()
     renderApp()
-    await user.click(await screen.findByText('Review Q4 product brief'))
+    await user.click(await screen.findByRole('button', { name: 'Task details: Review Q4 product brief' }))
     await user.keyboard('/')
     expect(screen.getByRole('dialog', { name: 'Search tasks' })).toBeInTheDocument()
     await waitFor(() => expect(overlayEntryIsCurrent()).toBe(true))

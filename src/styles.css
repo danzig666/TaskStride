@@ -99,6 +99,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, [tabindex]:fo
 .cleanup button:disabled { opacity: .5; cursor: default; }
 .cleanup svg { width: 16px; }
 
+.task-title-edit { display: block; max-width: 100%; text-align: left; padding: 0; overflow-wrap: anywhere; cursor: text; text-decoration: inherit; }
+.task-title-edit:enabled:hover { color: var(--accent); }
+.task-title-edit:disabled { cursor: default; }
 .task-row .row-menu { opacity: 1; display: grid; place-items: center; padding: 0; width: 36px; min-height: 40px; margin-inline: -4px; border-radius: 9px; }
 .task-row .row-menu:hover { color: var(--accent); background: var(--accent-soft); }
 .task-row .row-menu:disabled, .inline-edit button:disabled { opacity: .45; cursor: default; }

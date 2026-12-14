@@ -10,7 +10,7 @@ test('creates a task without opening its details', async ({ page }) => {
   await expect(page.getByRole('region', { name: 'Tasks' }).getByText('E2E task')).toBeVisible()
   await expect(page.getByRole('textbox', { name: 'Task details' })).toBeHidden()
 
-  await page.getByRole('region', { name: 'Tasks' }).getByText('E2E task').click()
+  await page.getByRole('region', { name: 'Tasks' }).getByRole('button', { name: 'Task details: E2E task' }).click()
   await expect(page.getByRole('textbox', { name: 'Task details' })).toHaveValue('E2E task')
 })
 test('completes and undoes a task', async ({ page }) => { await page.goto('/'); const button = page.getByRole('button', { name: 'Complete Book dentist appointment' }); await button.click(); await expect(page.getByText('Task completed')).toBeVisible(); await page.getByRole('button', { name: 'Undo' }).click(); await expect(page.getByRole('button', { name: 'Complete Book dentist appointment' })).toBeVisible() })
@@ -128,7 +128,7 @@ test('lets the edge sign-in and the auth backend see navigations the worker woul
 
 test('completes and edits a subtask from its parent', async ({ page }) => {
   await page.goto('/')
-  await page.getByRole('region', { name: 'Tasks' }).getByText('Review Q4 product brief').click()
+  await page.getByRole('region', { name: 'Tasks' }).getByRole('button', { name: 'Task details: Review Q4 product brief' }).click()
 
   await page.getByRole('button', { name: 'Complete Collect launch questions' }).click()
   await expect(page.getByRole('button', { name: 'Mark incomplete Collect launch questions' })).toBeVisible()
@@ -146,7 +146,7 @@ const phoneLayers: Array<[string, (page: import('@playwright/test').Page) => Pro
   ['navigation menu', async (page) => { await page.getByRole('button', { name: 'Open navigation' }).click(); return page.locator('.sidebar-open') }],
   ['command menu', async (page) => { await page.keyboard.press('Control+k'); return page.getByRole('dialog', { name: 'Command menu' }) }],
   ['task composer', async (page) => { await page.getByRole('button', { name: 'Show the task composer' }).click(); return page.getByRole('textbox', { name: 'Add a task' }) }],
-  ['task details', async (page) => { await page.getByRole('region', { name: 'Tasks' }).getByText('Review Q4 product brief').click(); return page.getByRole('textbox', { name: 'Task details' }) }],
+  ['task details', async (page) => { await page.getByRole('region', { name: 'Tasks' }).getByRole('button', { name: 'Task details: Review Q4 product brief' }).click(); return page.getByRole('textbox', { name: 'Task details' }) }],
 ]
 for (const [name, open] of phoneLayers) {
   test(`Back closes the ${name} on a phone instead of leaving the app`, async ({ page }) => {
@@ -172,7 +172,7 @@ test('Back closes stacked layers one at a time', async ({ page }) => {
   // A tablet shows the details as a side sheet, so search can open on top of it.
   await page.setViewportSize({ width: 1000, height: 800 })
   await page.goto('/')
-  await page.getByRole('region', { name: 'Tasks' }).getByText('Review Q4 product brief').click()
+  await page.getByRole('region', { name: 'Tasks' }).getByRole('button', { name: 'Task details: Review Q4 product brief' }).click()
   await expect(page.getByRole('textbox', { name: 'Task details' })).toBeVisible()
   await page.keyboard.press('/')
   await expect(page.getByRole('dialog', { name: 'Search tasks' })).toBeVisible()
@@ -229,7 +229,8 @@ test('backs up, cancels and confirms cleanup, then restores the download once', 
 test('edits title, notes and due date in the list on a phone', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 })
   await page.goto('/')
-  await page.getByRole('button', { name: 'Edit task: Review Q4 product brief' }).click()
+  await page.getByText('Review Q4 product brief', { exact: true }).click()
+  await expect(page.getByLabel('Task title')).toBeFocused()
   const form = page.getByRole('form', { name: 'Edit task' })
   await expect(page.getByRole('textbox', { name: 'Task details' })).toHaveCount(0)
   await form.getByLabel('Task title').fill('Updated brief')
