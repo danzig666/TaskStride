@@ -17,6 +17,8 @@ import { cacheSnapshot, clearCache, readSnapshot, syncCacheVersion } from './db/
 import { dateKeyToGoogleDue, dueToDateKey, formatDue, isOverdue } from './lib/dates'
 import { messages, type AppLocale } from './i18n'
 import { canMoveAcrossLists, inSmartView, reconcileTasks, searchTasks, sortByGoogleOrder, sortByPosition, type SmartView } from './lib/tasks'
+import { deleteBatch, type BatchProgress } from './lib/deleteBatch'
+import { GoogleApiError } from './api/googleTasks'
 import { TaskCleanup } from './TaskCleanup'
 import { deletionPlan } from './lib/cleanup'
 import { parseImportFile, planImport } from './lib/importTasks'
@@ -93,6 +95,7 @@ export default function App() {
   const [quickDate, setQuickDate] = useState('')
   const [mobileMenu, setMobileMenu] = useState(false)
   const [commandOpen, setCommandOpen] = useState(false)
+  const [cleanupStatus, setCleanupStatus] = useState<{ message: string; failed: boolean }>()
   const [busy, setBusy] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
@@ -274,9 +277,26 @@ export default function App() {
       .replace('{date}', before).replace('{open}', String(plan.filter(task => task.status !== 'completed').length))
     if (!plan.length || !window.confirm(question)) return
     setBusy(true)
-    let done = 0
-    const progress = () => m.cleanupProgress.replace('{done}', String(done)).replace('{total}', String(plan.length))
-    const id = toast.loading(progress())
+    const id = toast.loading(m.checkingCleanup)
+    setCleanupStatus({ message: m.checkingCleanup, failed: false })
+    const describe = (error: unknown) => {
+      if (!(error instanceof GoogleApiError)) return error instanceof Error ? error.message : m.couldNotSave
+      if (!error.status) return m.cleanupNetwork
+      const reason = error.rateLimited ? m.cleanupLimit : error.status === 401 ? m.reconnect :
+        error.status === 403 ? m.cleanupDenied : error.status >= 500 ? m.cleanupServer : error.message
+      return `${reason} (HTTP ${error.status})`
+    }
+    const progress = ({ done, missing, retryMs }: BatchProgress) => [
+      m.cleanupProgress.replace('{done}', String(done)).replace('{total}', String(plan.length)),
+      missing > 0 && m.cleanupMissing.replace('{count}', String(missing)),
+      retryMs > 0 && m.cleanupWait.replace('{seconds}', String(Math.ceil(retryMs / 1000))),
+    ].filter(Boolean).join(' · ')
+    const report = (message: string, failed = false) => {
+      setCleanupStatus({ message, failed })
+      if (failed) toast.error(message, { id })
+      else toast.loading(message, { id })
+    }
+    let summary = ''
     try {
       const fresh = await fullSync()
       const current = deletionPlan(fresh.tasks, before)
@@ -286,21 +306,20 @@ export default function App() {
         return !match || match.taskListId !== task.taskListId || match.updated !== task.updated ||
           match.parent !== task.parent || match.status !== task.status
       })) {
-        toast.error(m.cleanupChanged, { id })
+        report(m.cleanupChanged, true)
         return
       }
-      try {
-        for (const task of current) {
-          await repository.deleteTask(task.taskListId, task.id)
-          done++
-          if (done % 5 === 0) toast.loading(progress(), { id })
-        }
-        toast.success(progress(), { id })
-      } catch (error) {
-        toast.error([m.cleanupStopped, progress(), error instanceof Error && error.message].filter(Boolean).join(' · '), { id })
-      }
+      const result = await deleteBatch(current, repository, state => report(progress(state)))
+      summary = [progress(result), result.error ? m.cleanupStopped : m.cleanupDone,
+        result.error && describe(result.error)].filter(Boolean).join(' · ')
+      report(summary + ' ' + m.finishingCleanup)
       await fullSync()
-    } catch { toast.error(m.syncErrorDetail, { id }) }
+      setCleanupStatus({ message: summary, failed: Boolean(result.error) })
+      if (result.error) toast.error(summary, { id })
+      else toast.success(summary, { id })
+    } catch (error) {
+      report([summary || m.cleanupStopped, m.syncErrorDetail, describe(error)].join(' '), true)
+    }
     finally { setBusy(false) }
   }
 
@@ -468,7 +487,7 @@ export default function App() {
 
     {searchOpen && <Modal title={m.searchTasks} onClose={() => closeLayer('search')} className="search-modal"><div className="global-search"><Search /><input data-global-search value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder={m.searchPlaceholder} /></div><div className="search-results">{searchTasks(data.tasks, searchQuery).slice(0, 12).map((task) => <button key={task.id} onClick={() => { openTaskDetails(task.id); closeLayer('search') }}><span className="mini-check">{task.status === 'completed' && <Check />}</span><span><strong>{task.title}</strong><small>{task.taskListTitle}{task.due ? ` · ${formatDue(task.due, new Date(), locale === 'hu' ? huLocale : enUS)}` : ''}</small></span><ChevronRight /></button>)}</div></Modal>}
     {commandOpen && <CommandPalette onClose={() => setCommandOpen(false)} onNavigate={(view) => { setActiveView(view); setCommandOpen(false) }} onCreate={() => { setCommandOpen(false); focusComposer() }} onRefresh={() => { setCommandOpen(false); void refresh() }} onSettings={() => { setCommandOpen(false); setSettingsOpen(true) }} onTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')} onExport={exportTasks} onImport={() => { setCommandOpen(false); importInput.current?.click() }} onShortcuts={() => { setCommandOpen(false); setShortcutsOpen(true) }} />}
-    {settingsOpen && <SettingsPanel cleanup={<TaskCleanup tasks={data.tasks} locale={locale} disabled={busy || syncState !== 'synced'} onDelete={deleteOldTasks} />} sessionLabel={mockMode ? m.sessionDemo : edgeSignIn ? m.edgeSignInRequired : !connected ? m.sessionSignedOut : googleAuth.backend === 'server' ? m.sessionServer : m.sessionClient} theme={theme} density={density} horizon={horizon} locale={locale} onLocale={setLocale} onTheme={setTheme} onDensity={setDensity} onHorizon={setHorizon} onRefresh={refresh} onExport={exportTasks} onImport={() => importInput.current?.click()} onClear={async () => { await clearCache(); toast.success(m.cacheCleared) }} onDisconnect={async () => { googleAuth.disconnect(); await clearCache(); queryClient.clear(); setSettingsOpen(false) }} onClose={() => setSettingsOpen(false)} />}
+    {settingsOpen && <SettingsPanel cleanup={<TaskCleanup status={cleanupStatus} tasks={data.tasks} locale={locale} disabled={busy || syncState !== 'synced'} onDelete={deleteOldTasks} />} sessionLabel={mockMode ? m.sessionDemo : edgeSignIn ? m.edgeSignInRequired : !connected ? m.sessionSignedOut : googleAuth.backend === 'server' ? m.sessionServer : m.sessionClient} theme={theme} density={density} horizon={horizon} locale={locale} onLocale={setLocale} onTheme={setTheme} onDensity={setDensity} onHorizon={setHorizon} onRefresh={refresh} onExport={exportTasks} onImport={() => importInput.current?.click()} onClear={async () => { await clearCache(); toast.success(m.cacheCleared) }} onDisconnect={async () => { googleAuth.disconnect(); await clearCache(); queryClient.clear(); setSettingsOpen(false) }} onClose={() => setSettingsOpen(false)} />}
     {shortcutsOpen && <Shortcuts onClose={() => setShortcutsOpen(false)} />}
   </div>
 }

@@ -3,6 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
+import { GoogleApiError } from '../api/googleTasks'
 import { useUiStore } from '../store/uiStore'
 
 vi.mock('../db/cache', () => ({ cacheSnapshot: vi.fn(), clearCache: vi.fn(), readSnapshot: vi.fn(async () => ({ lists: [], tasks: [] })), syncCacheVersion: '2' }))
@@ -59,6 +60,24 @@ describe('TaskStride UI', () => {
     expect(row?.querySelector('.drag-handle')).toBeNull()
     expect(row?.closest('.sortable-task')).not.toBeNull()
     expect(screen.getByRole('button', { name: 'Reorder Review Q4 product brief' })).toHaveClass('drag-keyboard')
+  })
+
+  it('keeps the partial deletion count and error in Settings after reopening it', async () => {
+    const user = userEvent.setup()
+    const repo = repositoryState.current as import('../api/mockTasks').MockTasksRepository
+    vi.spyOn(repo, 'deleteTask').mockRejectedValueOnce(new GoogleApiError(403, 'denied'))
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    renderApp()
+    await screen.findByText('Review Q4 product brief')
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    await user.click(screen.getByText('Delete old tasks'))
+    await user.type(screen.getByLabelText('Last updated before'), '2099-01-01')
+    await user.click(screen.getByRole('button', { name: 'Delete tasks (11)' }))
+    const alert = await screen.findByRole('alert', {}, { timeout: 3000 })
+    expect(alert).toHaveTextContent('Deleted 3 of 11')
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }))
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('Google denied access. (HTTP 403)')
   })
 
   it('cancels the entire cleanup if a task changed after the preview', async () => {

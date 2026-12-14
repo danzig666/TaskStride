@@ -3,9 +3,14 @@ import type { GoogleTask, GoogleTaskList, ListTasksOptions, MoveTaskInput, Page,
 const API_ROOT = 'https://tasks.googleapis.com/tasks/v1'
 
 export class GoogleApiError extends Error {
-  constructor(public status: number, message: string, public details?: unknown) { super(message) }
+  constructor(public status: number, message: string, public details?: unknown, public retryAfterMs = 0) { super(message) }
   get reconnectRequired() { return this.status === 401 }
-  get rateLimited() { return this.status === 429 }
+  get rateLimited() {
+    const details = this.details as { error?: { errors?: { reason?: string }[] } } | undefined
+    const reasons = details?.error?.errors
+    return this.status === 429 || (this.status === 403 && Array.isArray(reasons) &&
+      reasons.some(item => item?.reason === 'rateLimitExceeded' || item?.reason === 'userRateLimitExceeded'))
+  }
 }
 
 export class GoogleTasksRepository implements TaskRepository {
@@ -32,6 +37,7 @@ export class GoogleTasksRepository implements TaskRepository {
       if (error instanceof DOMException && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
         throw new GoogleApiError(0, 'Google Tasks did not respond. Try refreshing again.')
       }
+      if (error instanceof TypeError) throw new GoogleApiError(0, error.message)
       throw error
     }
     if (response.status === 401 && allowRetry && await this.onUnauthorized?.()) return this.request<T>(path, init, false)
@@ -40,9 +46,11 @@ export class GoogleTasksRepository implements TaskRepository {
       let details: unknown
       try { details = JSON.parse(body) } catch { details = body }
       const messages: Record<number, string> = { 401: 'Your Google connection expired.', 403: 'Google denied this action.', 404: 'This task no longer exists.', 409: 'This task changed elsewhere.', 429: 'Google Tasks is busy. Try again shortly.' }
-      throw new GoogleApiError(response.status, messages[response.status] ?? (response.status >= 500 ? 'Google Tasks is temporarily unavailable.' : 'The task could not be updated.'), details)
+      const retry = response.headers.get('Retry-After')
+      const delay = retry && /^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry ?? '') - Date.now()
+      throw new GoogleApiError(response.status, messages[response.status] ?? (response.status >= 500 ? 'Google Tasks is temporarily unavailable.' : 'The task could not be updated.'), details, Math.max(0, delay || 0))
     }
-    if (response.status === 204 || response.headers.get('content-length') === '0') return undefined as T
+    if (init?.method === 'DELETE' || response.status === 204 || response.headers.get('content-length') === '0') return undefined as T
     return response.json() as Promise<T>
   }
 
