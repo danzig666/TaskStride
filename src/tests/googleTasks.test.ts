@@ -62,3 +62,11 @@ describe('Google Tasks API requests', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 })
+
+it('reports a non-JSON delete failure with the original API status', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('busy', { status: 429 })))
+  try {
+    await expect(new GoogleTasksRepository(() => 'token').deleteTask('list', 'task'))
+      .rejects.toMatchObject({ status: 429, details: 'busy' })
+  } finally { vi.unstubAllGlobals() }
+})

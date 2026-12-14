@@ -17,6 +17,8 @@ import { cacheSnapshot, clearCache, readSnapshot, syncCacheVersion } from './db/
 import { dateKeyToGoogleDue, dueToDateKey, formatDue, isOverdue } from './lib/dates'
 import { messages, type AppLocale } from './i18n'
 import { canMoveAcrossLists, inSmartView, reconcileTasks, searchTasks, sortByGoogleOrder, sortByPosition, type SmartView } from './lib/tasks'
+import { TaskCleanup } from './TaskCleanup'
+import { deletionPlan } from './lib/cleanup'
 import { parseImportFile, planImport } from './lib/importTasks'
 import { dedupeTasks, incrementalSince, needsFullSync } from './lib/sync'
 import { useBackClosesLayers } from './lib/backNavigation'
@@ -91,6 +93,7 @@ export default function App() {
   const [quickDate, setQuickDate] = useState('')
   const [mobileMenu, setMobileMenu] = useState(false)
   const [commandOpen, setCommandOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -252,25 +255,102 @@ export default function App() {
   }
   // Picks up a change made here without the forced full download or the toast of a manual refresh.
   const resync = () => queryClient.invalidateQueries({ queryKey: workspaceKey })
-  const refresh = async () => { forceFullSync.current = true; await queryClient.invalidateQueries({ queryKey: workspaceKey }); toast.success(m.refreshed) }
   const connect = async () => { try { await googleAuth.connect(); await queryClient.invalidateQueries({ queryKey: ['workspace'] }) } catch (error) { toast.error(error instanceof Error ? error.message : 'Couldn’t connect Google') } }
-  const exportTasks = () => { const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), lists: data.lists, tasks: data.tasks }, null, 2)], { type: 'application/json' }); const url = URL.createObjectURL(blob); const anchor = document.createElement('a'); anchor.href = url; anchor.download = `taskstride-export-${new Date().toISOString().slice(0, 10)}.json`; anchor.click(); URL.revokeObjectURL(url); toast.success(m.exported) }
+  const fullSync = async () => {
+    forceFullSync.current = true
+    const result = await workspace.refetch({ throwOnError: true })
+    if (!result.data || result.isPaused) throw new Error(m.syncErrorDetail)
+    return result.data
+  }
+  const refresh = async () => {
+    try { await fullSync(); toast.success(m.refreshed) }
+    catch { toast.error(m.syncErrorDetail) }
+  }
+
+  const deleteOldTasks = async (before: string) => {
+    if (busy || syncState !== 'synced') return
+    const plan = deletionPlan(data.tasks, before)
+    const question = m.confirmCleanup.replace('{count}', String(plan.length))
+      .replace('{date}', before).replace('{open}', String(plan.filter(task => task.status !== 'completed').length))
+    if (!plan.length || !window.confirm(question)) return
+    setBusy(true)
+    let done = 0
+    const progress = () => m.cleanupProgress.replace('{done}', String(done)).replace('{total}', String(plan.length))
+    const id = toast.loading(progress())
+    try {
+      const fresh = await fullSync()
+      const current = deletionPlan(fresh.tasks, before)
+      const byId = new Map(current.map(task => [task.id, task]))
+      if (current.length !== plan.length || plan.some(task => {
+        const match = byId.get(task.id)
+        return !match || match.taskListId !== task.taskListId || match.updated !== task.updated ||
+          match.parent !== task.parent || match.status !== task.status
+      })) {
+        toast.error(m.cleanupChanged, { id })
+        return
+      }
+      try {
+        for (const task of current) {
+          await repository.deleteTask(task.taskListId, task.id)
+          done++
+          if (done % 5 === 0) toast.loading(progress(), { id })
+        }
+        toast.success(progress(), { id })
+      } catch (error) {
+        toast.error([m.cleanupStopped, progress(), error instanceof Error && error.message].filter(Boolean).join(' · '), { id })
+      }
+      await fullSync()
+    } catch { toast.error(m.syncErrorDetail, { id }) }
+    finally { setBusy(false) }
+  }
+
+  const exportTasks = async () => {
+    if (busy) return
+    setBusy(true)
+    try {
+      const current = online && connected ? await fullSync().catch(() => null) : null
+      if (!current && (!data.lists.length || !window.confirm(m.cachedExport))) {
+        if (!data.lists.length) toast.error(m.syncErrorDetail)
+        return
+      }
+      const { lists, tasks } = current ?? data
+      const exportedAt = new Date().toISOString()
+      const blob = new Blob([JSON.stringify({ exportedAt, lists, tasks }, null, 2)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = `taskstride-export-${exportedAt.slice(0, 10)}.json`
+      anchor.click()
+      setTimeout(() => URL.revokeObjectURL(url), 1000)
+      toast.success(m.exported)
+    } finally { setBusy(false) }
+  }
 
   const importTasksFromFile = async (file: File) => {
+    if (busy) return
     if (!online || !connected) return toast.error(m.importOffline)
-    const parsed = await readTextFile(file).then((raw) => parseImportFile(JSON.parse(raw))).catch(() => null)
-    if (!parsed) return toast.error(m.importInvalid)
+    setBusy(true)
+    try { await restoreFile(file) } finally { setBusy(false) }
+  }
 
-    const plan = planImport(parsed, data)
-    if (!plan.entries.length) return toast.success(m.importNothing)
+  const restoreFile = async (file: File) => {
+    const parsed = await readTextFile(file).then((raw) => parseImportFile(JSON.parse(raw))).catch(() => null)
+    if (!parsed || (!parsed.tasks.length && !parsed.lists.length)) return toast.error(m.importInvalid)
+
+    const fresh = await fullSync().catch(() => null)
+    if (!fresh) return toast.error(m.syncErrorDetail)
+    const plan = planImport(parsed, fresh)
+    if (!plan.entries.length && !plan.newListTitles.length) return toast.success(m.importNothing)
     const progress = (processed: number) => m.importing.replace('{done}', String(processed)).replace('{total}', String(plan.entries.length))
     const toastId = toast.loading(progress(0))
     let processed = 0
     let created = 0
     let failed = 0
+    let incompleteStatus = 0
     try {
       const createdListIds = new Map<string, string>()
       for (const title of plan.newListTitles) createdListIds.set(title, (await repository.createTaskList(title)).id)
+      const previousSibling = new Map<string, string>()
       const createdTaskIds = new Map<string, string>()
       for (const entry of plan.entries) {
         processed += 1
@@ -278,17 +358,24 @@ export default function App() {
         const taskListId = entry.listId ?? createdListIds.get(entry.listTitle)
         if (!taskListId) { failed += 1; continue }
         const parent = (entry.parentSourceId ? createdTaskIds.get(entry.parentSourceId) : undefined) ?? entry.parentExistingId
+        if (entry.parentSourceId && !parent) { failed += 1; continue }
+        const group = JSON.stringify([taskListId, parent])
         let task: GoogleTask | undefined
-        try { task = await repository.createTask(taskListId, { title: entry.title, notes: entry.notes, due: entry.due }, parent) } catch { failed += 1 }
+        try { task = await repository.createTask(taskListId, { title: entry.title, notes: entry.notes, due: entry.due }, parent, previousSibling.get(group)) } catch { failed += 1 }
         if (!task) continue
+        previousSibling.set(group, task.id)
         created += 1
         if (entry.sourceId) createdTaskIds.set(entry.sourceId, task.id)
         // A task that imported but could not be marked complete is still an imported task.
-        if (entry.completed) await repository.patchTask(taskListId, task.id, { status: 'completed', completed: entry.completedAt ?? new Date().toISOString() }).catch(() => undefined)
+        if (entry.completed) await repository.patchTask(taskListId, task.id, { status: 'completed', completed: entry.completedAt ?? new Date().toISOString() }).catch(() => { incompleteStatus++ })
       }
       await queryClient.invalidateQueries({ queryKey: ['workspace'] })
       const summary = m.importDone.replace('{created}', String(created)).replace('{skipped}', String(plan.skipped))
-      toast.success(failed ? `${summary} · ${m.importFailed.replace('{failed}', String(failed))}` : summary, { id: toastId })
+      const issues = []
+      if (failed) issues.push(m.importFailed.replace('{failed}', String(failed)))
+      if (incompleteStatus) issues.push(m.completionFailed.replace('{count}', String(incompleteStatus)))
+      if (issues.length) toast.warning([summary, ...issues].join(' · '), { id: toastId })
+      else toast.success(summary, { id: toastId })
     } catch (error) {
       await queryClient.invalidateQueries({ queryKey: ['workspace'] })
       toast.error(error instanceof Error ? error.message : m.importInvalid, { id: toastId })
@@ -381,7 +468,7 @@ export default function App() {
 
     {searchOpen && <Modal title={m.searchTasks} onClose={() => closeLayer('search')} className="search-modal"><div className="global-search"><Search /><input data-global-search value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder={m.searchPlaceholder} /></div><div className="search-results">{searchTasks(data.tasks, searchQuery).slice(0, 12).map((task) => <button key={task.id} onClick={() => { openTaskDetails(task.id); closeLayer('search') }}><span className="mini-check">{task.status === 'completed' && <Check />}</span><span><strong>{task.title}</strong><small>{task.taskListTitle}{task.due ? ` · ${formatDue(task.due, new Date(), locale === 'hu' ? huLocale : enUS)}` : ''}</small></span><ChevronRight /></button>)}</div></Modal>}
     {commandOpen && <CommandPalette onClose={() => setCommandOpen(false)} onNavigate={(view) => { setActiveView(view); setCommandOpen(false) }} onCreate={() => { setCommandOpen(false); focusComposer() }} onRefresh={() => { setCommandOpen(false); void refresh() }} onSettings={() => { setCommandOpen(false); setSettingsOpen(true) }} onTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')} onExport={exportTasks} onImport={() => { setCommandOpen(false); importInput.current?.click() }} onShortcuts={() => { setCommandOpen(false); setShortcutsOpen(true) }} />}
-    {settingsOpen && <SettingsPanel sessionLabel={mockMode ? m.sessionDemo : edgeSignIn ? m.edgeSignInRequired : !connected ? m.sessionSignedOut : googleAuth.backend === 'server' ? m.sessionServer : m.sessionClient} theme={theme} density={density} horizon={horizon} locale={locale} onLocale={setLocale} onTheme={setTheme} onDensity={setDensity} onHorizon={setHorizon} onRefresh={refresh} onExport={exportTasks} onImport={() => importInput.current?.click()} onClear={async () => { await clearCache(); toast.success(m.cacheCleared) }} onDisconnect={async () => { googleAuth.disconnect(); await clearCache(); queryClient.clear(); setSettingsOpen(false) }} onClose={() => setSettingsOpen(false)} />}
+    {settingsOpen && <SettingsPanel cleanup={<TaskCleanup tasks={data.tasks} locale={locale} disabled={busy || syncState !== 'synced'} onDelete={deleteOldTasks} />} sessionLabel={mockMode ? m.sessionDemo : edgeSignIn ? m.edgeSignInRequired : !connected ? m.sessionSignedOut : googleAuth.backend === 'server' ? m.sessionServer : m.sessionClient} theme={theme} density={density} horizon={horizon} locale={locale} onLocale={setLocale} onTheme={setTheme} onDensity={setDensity} onHorizon={setHorizon} onRefresh={refresh} onExport={exportTasks} onImport={() => importInput.current?.click()} onClear={async () => { await clearCache(); toast.success(m.cacheCleared) }} onDisconnect={async () => { googleAuth.disconnect(); await clearCache(); queryClient.clear(); setSettingsOpen(false) }} onClose={() => setSettingsOpen(false)} />}
     {shortcutsOpen && <Shortcuts onClose={() => setShortcutsOpen(false)} />}
   </div>
 }
@@ -470,5 +557,5 @@ function SubtaskRow({ task, onToggle, onRename, onDelete, onOpen }: { task: Task
 function EmptyState({ view, query, onAdd }: { view: SmartView | null; query: string; onAdd: () => void }) { const m = messages[useUiStore((store) => store.locale)]; const text = query ? m.noSearch : view === 'today' ? m.nothingToday : view === 'no-date' ? m.everyHasDate : view === 'completed' ? m.noCompleted : m.noTasks; return <div className="empty-state"><CheckCircle2 /><strong>{text}</strong>{!query && view !== 'completed' && <button onClick={onAdd}>{m.addATask}</button>}</div> }
 function Modal({ title, onClose, children, className = '' }: { title: string; onClose: () => void; children: React.ReactNode; className?: string }) { const m = messages[useUiStore((store) => store.locale)]; return <div className="modal-layer" role="presentation" onMouseDown={(event) => event.target === event.currentTarget && onClose()}><section className={`modal ${className}`} role="dialog" aria-modal="true" aria-label={title}><header><h2>{title}</h2><button onClick={onClose} aria-label={m.close}><X /></button></header>{children}</section></div> }
 function CommandPalette({ onClose, onNavigate, onCreate, onRefresh, onSettings, onTheme, onExport, onImport, onShortcuts }: { onClose: () => void; onNavigate: (view: SmartView) => void; onCreate: () => void; onRefresh: () => void; onSettings: () => void; onTheme: () => void; onExport: () => void; onImport: () => void; onShortcuts: () => void }) { const m = messages[useUiStore((store) => store.locale)]; const [filter, setFilter] = useState(''); const commands = [{ label: m.goToday, icon: Sparkles, run: () => onNavigate('today') }, { label: m.goUpcoming, icon: CalendarDays, run: () => onNavigate('upcoming') }, { label: m.createTask, icon: Plus, run: onCreate }, { label: m.refreshTasks, icon: RefreshCw, run: onRefresh }, { label: m.toggleTheme, icon: Moon, run: onTheme }, { label: m.exportTasks, icon: Download, run: onExport }, { label: m.importTasks, icon: Upload, run: onImport }, { label: m.openSettings, icon: Settings, run: onSettings }, { label: m.keyboardShortcuts, icon: Keyboard, run: onShortcuts }].filter((item) => item.label.toLowerCase().includes(filter.toLowerCase())); return <Modal title={m.commandMenu} onClose={onClose} className="command-modal"><div className="global-search"><Search /><input autoFocus value={filter} onChange={(event) => setFilter(event.target.value)} placeholder={m.commandPlaceholder} /></div><div className="command-list">{commands.map(({ label, icon: Icon, run }) => <button key={label} onClick={() => { run(); if (![m.toggleTheme, m.exportTasks].includes(label)) onClose() }}><Icon /><span>{label}</span><ChevronRight /></button>)}</div></Modal> }
-function SettingsPanel({ sessionLabel, theme, density, horizon, locale, onTheme, onDensity, onHorizon, onLocale, onRefresh, onExport, onImport, onClear, onDisconnect, onClose }: { sessionLabel: string; theme: string; density: string; horizon: number; locale: AppLocale; onTheme: (theme: 'system' | 'light' | 'dark') => void; onDensity: (density: 'comfortable' | 'compact') => void; onHorizon: (horizon: 7 | 14 | 30) => void; onLocale: (locale: AppLocale) => void; onRefresh: () => void; onExport: () => void; onImport: () => void; onClear: () => void; onDisconnect: () => void; onClose: () => void }) { const m = messages[locale]; return <Modal title={m.settings} onClose={onClose} className="settings-modal"><div className="settings-content"><section><h3>{m.appearance}</h3><label>{m.language}<select value={locale} onChange={(event) => onLocale(event.target.value as AppLocale)}><option value="en">{m.english}</option><option value="hu">{m.hungarian}</option></select></label><label>{m.theme}<select aria-label={m.theme} value={theme} onChange={(event) => onTheme(event.target.value as 'system' | 'light' | 'dark')}><option value="system">{m.system}</option><option value="light">{m.light}</option><option value="dark">{m.dark}</option></select></label><label>{m.density}<select value={density} onChange={(event) => onDensity(event.target.value as 'comfortable' | 'compact')}><option value="comfortable">{m.comfortable}</option><option value="compact">{m.compact}</option></select></label></section><section><h3>{m.behavior}</h3><label>{m.upcomingHorizon}<select value={horizon} onChange={(event) => onHorizon(Number(event.target.value) as 7 | 14 | 30)}><option value="7">7 {m.days}</option><option value="14">14 {m.days}</option><option value="30">30 {m.days}</option></select></label></section><section><h3>{m.data}</h3><p className="session-status"><strong>{m.sessionStatus}</strong><span>{sessionLabel}</span></p><button onClick={onRefresh}><RefreshCw /> {m.refreshNow}</button><button onClick={onExport}><Download /> {m.exportTasks}</button><button onClick={onImport}><Upload /> {m.importTasks}</button><button onClick={onClear}><Trash2 /> {m.clearCache}</button>{!mockMode && <button className="danger-text" onClick={onDisconnect}><CloudOff /> {m.disconnect}</button>}</section><section><h3>{m.about}</h3><p>TaskStride {__APP_VERSION__}{__APP_COMMIT__ && ` (${__APP_COMMIT__})`} · MIT License</p><p>{m.privacy}</p></section></div></Modal> }
+function SettingsPanel({ cleanup, sessionLabel, theme, density, horizon, locale, onTheme, onDensity, onHorizon, onLocale, onRefresh, onExport, onImport, onClear, onDisconnect, onClose }: { cleanup: React.ReactNode; sessionLabel: string; theme: string; density: string; horizon: number; locale: AppLocale; onTheme: (theme: 'system' | 'light' | 'dark') => void; onDensity: (density: 'comfortable' | 'compact') => void; onHorizon: (horizon: 7 | 14 | 30) => void; onLocale: (locale: AppLocale) => void; onRefresh: () => void; onExport: () => void; onImport: () => void; onClear: () => void; onDisconnect: () => void; onClose: () => void }) { const m = messages[locale]; return <Modal title={m.settings} onClose={onClose} className="settings-modal"><div className="settings-content"><section><h3>{m.appearance}</h3><label>{m.language}<select value={locale} onChange={(event) => onLocale(event.target.value as AppLocale)}><option value="en">{m.english}</option><option value="hu">{m.hungarian}</option></select></label><label>{m.theme}<select aria-label={m.theme} value={theme} onChange={(event) => onTheme(event.target.value as 'system' | 'light' | 'dark')}><option value="system">{m.system}</option><option value="light">{m.light}</option><option value="dark">{m.dark}</option></select></label><label>{m.density}<select value={density} onChange={(event) => onDensity(event.target.value as 'comfortable' | 'compact')}><option value="comfortable">{m.comfortable}</option><option value="compact">{m.compact}</option></select></label></section><section><h3>{m.behavior}</h3><label>{m.upcomingHorizon}<select value={horizon} onChange={(event) => onHorizon(Number(event.target.value) as 7 | 14 | 30)}><option value="7">7 {m.days}</option><option value="14">14 {m.days}</option><option value="30">30 {m.days}</option></select></label></section><section><h3>{m.data}</h3><p className="session-status"><strong>{m.sessionStatus}</strong><span>{sessionLabel}</span></p><button onClick={onRefresh}><RefreshCw /> {m.refreshNow}</button><button onClick={onExport}><Download /> {m.exportTasks}</button><button onClick={onImport}><Upload /> {m.importTasks}</button>{cleanup}<button onClick={onClear}><Trash2 /> {m.clearCache}</button>{!mockMode && <button className="danger-text" onClick={onDisconnect}><CloudOff /> {m.disconnect}</button>}</section><section><h3>{m.about}</h3><p>TaskStride {__APP_VERSION__}{__APP_COMMIT__ && ` (${__APP_COMMIT__})`} · MIT License</p><p>{m.privacy}</p></section></div></Modal> }
 function Shortcuts({ onClose }: { onClose: () => void }) { const m = messages[useUiStore((store) => store.locale)]; const rows = [['N / Q', m.newTask], ['⌘ / Ctrl + K', m.commandMenu], ['/', m.search], ['Space', m.toggleSelected], ['Enter', m.openSelected], ['Esc', m.closePanel], ['?', m.keyboardShortcuts]]; return <Modal title={m.keyboardShortcuts} onClose={onClose}><div className="shortcut-list">{rows.map(([keys, label]) => <div key={keys}><kbd>{keys}</kbd><span>{label}</span></div>)}</div></Modal> }

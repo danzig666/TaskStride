@@ -151,7 +151,8 @@ const phoneLayers: Array<[string, (page: import('@playwright/test').Page) => Pro
 for (const [name, open] of phoneLayers) {
   test(`Back closes the ${name} on a phone instead of leaving the app`, async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.goto('data:text/html,<title>previous site</title>')
+    await page.route('http://localhost:4173/previous.html', route => route.fulfill({ contentType: 'text/html', body: '<title>previous site</title>' }))
+    await page.goto('http://localhost:4173/previous.html')
     await page.goto('/')
     await expect(page.getByText('Review Q4 product brief').first()).toBeVisible()
     const layer = await open(page)
@@ -160,7 +161,7 @@ for (const [name, open] of phoneLayers) {
     await page.goBack()
 
     await expect(layer).toBeHidden()
-    expect(page.url()).toContain('127.0.0.1:4173')
+    expect(new URL(page.url()).pathname).toBe('/')
     // With everything closed, Back leaves as usual.
     await page.goBack()
     await expect(page).toHaveTitle('previous site')
@@ -191,4 +192,36 @@ test('phones search from the bars instead of a filter row', async ({ page }) => 
   await expect(page.getByText('Review Q4 product brief').first()).toBeVisible()
   await expect(page.getByRole('textbox', { name: 'Filter tasks…' })).toBeHidden()
   await expect(page.getByRole('button', { name: 'Search' }).first()).toBeVisible()
+})
+
+test('backs up, cancels and confirms cleanup, then restores the download once', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2020-05-01T10:00:00Z'))
+  await page.goto('/')
+  await expect(page.getByText('Review Q4 product brief')).toBeVisible()
+  const upload = page.getByLabel('Import tasks', { exact: true })
+  const completed = '2020-05-01T12:00:00Z'
+  const tasks = ['one', 'two'].map(id => ({
+    id, title: 'Archived duplicate', notes: id, taskListId: 'work', status: 'completed', completed,
+  }))
+  await upload.setInputFiles({ name: 'seed.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ tasks })) })
+  await expect(page.getByText('2 imported · 0 already existed')).toBeVisible()
+  await page.getByRole('button', { name: 'Settings' }).click()
+  await page.getByText('Delete old tasks', { exact: true }).click()
+  await expect(page.getByText(/save a backup first/)).toBeVisible()
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Export tasks' }).click()
+  const path = await (await download).path()
+  await page.getByLabel('Last updated before').fill('2020-05-03')
+  const remove = page.getByRole('button', { name: 'Delete tasks (13)' })
+  page.once('dialog', dialog => dialog.dismiss())
+  await remove.click()
+  await expect(remove).toBeEnabled()
+  page.once('dialog', dialog => dialog.accept())
+  await remove.click()
+  await expect(page.getByRole('button', { name: 'Delete tasks (0)' })).toBeDisabled()
+  await upload.setInputFiles(path)
+  await expect(remove).toBeEnabled()
+  await expect(page.getByText('13 imported · 1 already existed')).toBeVisible()
+  await upload.setInputFiles(path)
+  await expect(page.getByText('Every task in this file already exists.')).toBeVisible()
 })

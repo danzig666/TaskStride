@@ -75,7 +75,7 @@ export function parseImportFile(raw: unknown): ImportFile | null {
     tasks.push({
       id: asString(record.id),
       title,
-      notes: asString(record.notes),
+      notes: typeof record.notes === 'string' ? record.notes : undefined,
       due: asString(record.due),
       status: asString(record.status),
       completed: asString(record.completed),
@@ -90,110 +90,86 @@ export function parseImportFile(raw: unknown): ImportFile | null {
   return { lists, tasks }
 }
 
-/**
- * Works out which tasks of an export are genuinely missing. A task is skipped when its id
- * already exists, or when its destination list already holds a task with the same title and
- * due date. Parents are always emitted before their subtasks.
- */
+function contentKey(list: string, parent: string | undefined, task: ImportedTask) {
+  return JSON.stringify([list, parent, fold(task.title), dueToDateKey(task.due)])
+}
+
+/** Reserve exact IDs first, then consume each content match at most once. */
 export function planImport(file: ImportFile, existing: { lists: GoogleTaskList[]; tasks: TaskWithList[] }): ImportPlan {
-  const importedListTitles = new Map<string, string>()
-  for (const list of file.lists) if (list.id) importedListTitles.set(list.id, list.title)
-
-  const existingListById = new Map(existing.lists.map((list) => [list.id, list]))
-  const existingListByTitle = new Map(existing.lists.map((list) => [fold(list.title), list]))
-
-  const existingById = new Map(existing.tasks.map((task) => [task.id, task]))
-  const existingByContent = new Map<string, TaskWithList>()
-  for (const task of existing.tasks) {
-    if (task.deleted || task.hidden) continue
-    const key = `${task.taskListId}\u0000${fold(task.title)}\u0000${dueToDateKey(task.due) ?? ''}`
-    if (!existingByContent.has(key)) existingByContent.set(key, task)
+  const titles = new Map(file.lists.map(list => [list.id, list.title]))
+  const byId = new Map(existing.lists.map(list => [list.id, list]))
+  const byTitle = new Map(existing.lists.map(list => [fold(list.title), list]))
+  const live = existing.tasks.filter(task => !task.deleted && !task.hidden)
+  const existingById = new Map(live.map(task => [task.id, task]))
+  const source = new Map<string, ImportedTask>()
+  for (const task of file.tasks) {
+    if (task.id && !task.deleted && !task.hidden) source.set(task.id, task)
+  }
+  const available = new Map<string, TaskWithList[]>()
+  for (const task of live) {
+    if (source.has(task.id)) continue
+    const key = contentKey(task.taskListId, task.parent, task)
+    const group = available.get(key) ?? []
+    group.push(task)
+    available.set(key, group)
   }
 
-  // Stable order: grouped by list, then by Google position, so parents precede subtasks.
-  const ordered = [...file.tasks].sort((a, b) => {
-    const byList = (a.taskListId ?? a.taskListTitle ?? '').localeCompare(b.taskListId ?? b.taskListTitle ?? '')
-    return byList || (a.position ?? '').localeCompare(b.position ?? '')
-  })
-
-  const defaultListTitle = existing.lists[0]?.title ?? fallbackImportListTitle
-  const newListTitles: string[] = []
-  const newListTitleKeys = new Set<string>()
-  const plannedBySource = new Map<string, ImportEntry>()
-  const existingBySource = new Map<string, TaskWithList>()
-  const plannedKeys = new Set<string>()
-  const plannedOrder: ImportEntry[] = []
-  let skipped = 0
-
-  for (const task of ordered) {
-    if (task.deleted || task.hidden) { skipped += 1; continue }
-
-    const sourceListTitle = (task.taskListId ? importedListTitles.get(task.taskListId) : undefined) ?? task.taskListTitle ?? defaultListTitle
-    const targetList = (task.taskListId ? existingListById.get(task.taskListId) : undefined) ?? existingListByTitle.get(fold(sourceListTitle))
-    const listTitle = targetList?.title ?? sourceListTitle
-    const dueKey = dueToDateKey(task.due) ?? ''
-    const contentKey = `${targetList?.id ?? `new\u0000${fold(listTitle)}`}\u0000${fold(task.title)}\u0000${dueKey}`
-
-    const existingMatch = (task.id ? existingById.get(task.id) : undefined) ?? existingByContent.get(contentKey)
-    if (existingMatch) {
-      if (task.id) existingBySource.set(task.id, existingMatch)
-      skipped += 1
-      continue
-    }
-    if (plannedKeys.has(contentKey)) { skipped += 1; continue }
-
-    const entry: ImportEntry = {
-      sourceId: task.id,
-      parentSourceId: task.parent,
-      title: task.title,
-      notes: task.notes,
-      due: task.due,
-      completed: task.status === 'completed',
-      completedAt: task.completed,
-      listTitle,
-      listId: targetList?.id,
-    }
-    plannedKeys.add(contentKey)
-    plannedOrder.push(entry)
-    if (task.id) plannedBySource.set(task.id, entry)
-    if (!targetList && !newListTitleKeys.has(fold(listTitle))) {
-      newListTitleKeys.add(fold(listTitle))
-      newListTitles.push(listTitle)
-    }
-  }
-
-  // Resolve parents and keep subtasks in the same list as the parent Google Tasks requires.
-  for (const entry of plannedOrder) {
-    const parentSourceId = entry.parentSourceId
-    entry.parentSourceId = undefined
-    if (!parentSourceId) continue
-    const plannedParent = plannedBySource.get(parentSourceId)
-    if (plannedParent && plannedParent !== entry) {
-      entry.parentSourceId = parentSourceId
-      entry.listTitle = plannedParent.listTitle
-      entry.listId = plannedParent.listId
-      continue
-    }
-    const existingParent = existingBySource.get(parentSourceId)
-    if (existingParent) {
-      entry.parentExistingId = existingParent.id
-      entry.listTitle = existingParent.taskListTitle
-      entry.listId = existingParent.taskListId
-    }
-  }
-
-  const emitted = new Set<ImportEntry>()
+  const newLists = new Map<string, string>()
   const entries: ImportEntry[] = []
-  const emit = (entry: ImportEntry, seen: Set<ImportEntry>) => {
-    if (emitted.has(entry) || seen.has(entry)) return
-    seen.add(entry)
-    const parent = entry.parentSourceId ? plannedBySource.get(entry.parentSourceId) : undefined
-    if (parent) emit(parent, seen)
-    if (emitted.has(entry)) return
-    emitted.add(entry)
-    entries.push(entry)
-  }
-  for (const entry of plannedOrder) emit(entry, new Set())
+  const matched = new Map<string, TaskWithList>()
+  const planned = new Map<string, ImportEntry>()
+  const anonymous = new Set<string>()
+  const visited = new Set<ImportedTask>()
+  function visit(task: ImportedTask) {
+    if (visited.has(task) || task.deleted || task.hidden) return
+    visited.add(task)
+    if (task.id && source.get(task.id) !== task) return
+    const exact = task.id && existingById.get(task.id)
+    if (exact) {
+      matched.set(exact.id, exact)
+      return
+    }
 
-  return { entries, newListTitles, skipped, total: file.tasks.length }
+    const parent = task.parent ? source.get(task.parent) : undefined
+    if (parent) visit(parent)
+    const plannedParent = task.parent ? planned.get(task.parent) : undefined
+    const existingParent = task.parent ? matched.get(task.parent) ?? existingById.get(task.parent) : undefined
+    const title = (task.taskListId ? titles.get(task.taskListId) : undefined) ?? task.taskListTitle ?? existing.lists[0]?.title ?? fallbackImportListTitle
+    const list = (task.taskListId ? byId.get(task.taskListId) : undefined) ?? byTitle.get(fold(title))
+    const listId = plannedParent ? plannedParent.listId : existingParent?.taskListId ?? list?.id
+    const listTitle = plannedParent?.listTitle ?? existingParent?.taskListTitle ?? list?.title ?? newLists.get(fold(title)) ?? title
+
+    const key = contentKey(listId ?? listTitle, plannedParent?.sourceId ?? existingParent?.id, task)
+    if (!task.id) {
+      if (anonymous.has(key)) return
+      anonymous.add(key)
+    }
+    const candidates = listId && !plannedParent ? available.get(key) : undefined
+    // Older files without IDs use the original title and due date comparison.
+    const index = candidates?.findIndex(item => !task.id || (
+      (item.notes ?? '') === (task.notes ?? '') && item.status === (task.status ?? 'needsAction')
+    )) ?? -1
+    if (candidates && index >= 0) {
+      const [match] = candidates.splice(index, 1)
+      if (task.id) matched.set(task.id, match)
+      return
+    }
+    if (!listId) newLists.set(fold(listTitle), listTitle)
+    const entry: ImportEntry = {
+      sourceId: task.id, parentSourceId: plannedParent?.sourceId, parentExistingId: existingParent?.id,
+      title: task.title, notes: task.notes, due: task.due,
+      completed: task.status === 'completed', completedAt: task.completed,
+      listTitle, listId,
+    }
+    entries.push(entry)
+    if (task.id) planned.set(task.id, entry)
+  }
+
+  for (const task of [...file.tasks].sort((a, b) => (a.position ?? '').localeCompare(b.position ?? ''))) visit(task)
+  for (const list of file.lists) {
+    if ((!list.id || !byId.has(list.id)) && !byTitle.has(fold(list.title)) && !newLists.has(fold(list.title))) {
+      newLists.set(fold(list.title), list.title)
+    }
+  }
+  return { entries, newListTitles: [...newLists.values()], skipped: file.tasks.length - entries.length, total: file.tasks.length }
 }

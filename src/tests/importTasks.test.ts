@@ -117,3 +117,24 @@ describe('import planning', () => {
     expect(plan.entries[0].parentExistingId).toBeUndefined()
   })
 })
+
+it('reserves exact IDs and restores identical siblings only once per source ID', () => {
+  const tasks = ['a', 'b', 'c'].map(id => existingTask({ id, title: 'Repeat' }))
+  const file = { lists, tasks }
+  const plan = planImport(file, { lists, tasks: [tasks[1]] })
+  expect(plan.entries.map(entry => entry.sourceId)).toEqual(['a', 'c'])
+  const restored = [tasks[1], { ...tasks[0], id: 'new1' }, { ...tasks[2], id: 'new2' }]
+  expect(planImport(file, { lists, tasks: restored }).entries).toEqual([])
+})
+
+it('matches children under their restored parent and preserves notes and empty lists', () => {
+  const file = parseImportFile({ lists, tasks: [
+    { id: 'p', title: 'Parent', taskListId: 'work' },
+    { id: 'c', title: 'Child', taskListId: 'work', parent: 'p', notes: '  indented\n' },
+  ] })!
+  const tasks = [existingTask({ id: 'p2', title: 'Parent' }), existingTask({ id: 'c2', title: 'Child', notes: '  indented\n' })]
+  const plan = planImport(file, { lists: [lists[0]], tasks })
+  expect(plan.entries).toMatchObject([{ parentExistingId: 'p2', notes: '  indented\n' }])
+  expect(plan.newListTitles).toEqual(['Home'])
+  expect(planImport(file, { lists, tasks: [...tasks, { ...tasks[1], id: 'c3', parent: 'p2' }] }).entries).toEqual([])
+})

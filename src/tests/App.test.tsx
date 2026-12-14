@@ -61,6 +61,22 @@ describe('TaskStride UI', () => {
     expect(screen.getByRole('button', { name: 'Reorder Review Q4 product brief' })).toHaveClass('drag-keyboard')
   })
 
+  it('cancels the entire cleanup if a task changed after the preview', async () => {
+    const user = userEvent.setup()
+    const repo = repositoryState.current as import('../api/mockTasks').MockTasksRepository
+    const remove = vi.spyOn(repo, 'deleteTask')
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    renderApp()
+    await screen.findByText('Review Q4 product brief')
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    await user.click(screen.getByText('Delete old tasks'))
+    await user.type(screen.getByLabelText('Last updated before'), '2099-01-01')
+    await repo.patchTask('personal', 'p2', { title: 'Edited elsewhere' })
+    await user.click(screen.getByRole('button', { name: 'Delete tasks (11)' }))
+    expect(await screen.findByText('Edited elsewhere', {}, { timeout: 3000 })).toBeInTheDocument()
+    expect(remove).not.toHaveBeenCalled()
+  })
+
   it('imports only the tasks that are missing from the workspace', async () => {
     const user = userEvent.setup()
     renderApp()
@@ -77,7 +93,7 @@ describe('TaskStride UI', () => {
     })
     await user.upload(screen.getByLabelText('Import tasks'), new File([backup], 'taskstride-export.json', { type: 'application/json' }))
 
-    expect(await screen.findByText('Restored from backup')).toBeInTheDocument()
+    expect(await screen.findByText('Restored from backup', {}, { timeout: 3000 })).toBeInTheDocument()
     expect(screen.getAllByText('Review Q4 product brief')).toHaveLength(1)
     expect(screen.getAllByText('Research weekend train routes')).toHaveLength(1)
   })

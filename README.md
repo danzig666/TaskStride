@@ -24,12 +24,22 @@ TaskStride is a responsive, installable frontend for Google Tasks. It talks dire
 - Google Identity Services with an optional authorization backend. Deployed with `functions/`, the refresh token stays in a sealed HttpOnly cookie and sessions survive reloads, new tabs and days away; without it, the in-tab token flow is used and a reconnect is needed roughly every hour.
 - Responsive three-pane desktop, tablet sheet, and dedicated mobile navigation.
 - Instant local search, command menu, keyboard shortcuts, dark mode, comfortable/compact density, and list-specific task counts.
-- JSON export and a merging import: importing only creates the tasks that are missing. A task is skipped when its id already exists, or when the destination list already holds a task with the same title and the same due date. Missing lists are created, subtasks are reattached to their parent, and completed tasks are imported as completed.
+- JSON backup and merge restore, including empty lists, subtasks, notes, due dates and completion status.
+- Bulk deletion by last update date with a backup reminder, selection count and confirmation.
 - Complete English and Hungarian interface selectable in Settings; the preference is stored locally.
 - IndexedDB cache for read-only offline browsing; offline writes are intentionally disabled in this release.
 - PWA manifest, service worker, install icons, cached app shell, and update-ready configuration.
 - Accessible labels, visible focus styles, reduced-motion support, keyboard alternatives, and 44 px mobile targets.
 - Development mock mode that uses the same repository interface as Google Tasks.
+
+## Back up, delete old tasks and restore
+
+1. Open **Settings → Data → Export tasks**. Check that the JSON file downloaded. The app refreshes all lists first and asks before exporting cached data if the refresh fails. Keep this file private because it contains task details.
+2. Open **Delete old tasks** and choose **Last updated before**. The cutoff is midnight at the start of the selected day in your device’s time zone. Google’s last update time determines eligibility, regardless of due date or completion status. The selection spans all lists and skips assigned tasks, missing or invalid timestamps and parents with retained subtasks.
+3. Check the total and unfinished counts before confirming. Bulk deletion has no Undo. TaskStride refreshes the selection before making changes and stops on a deletion error. Earlier deletions remain in effect.
+4. To recover missing tasks, choose **Import tasks** and select the JSON file. Import leaves existing IDs untouched. When IDs have changed, it matches tasks individually by list, parent, title, due date, notes and status. Older records without IDs use title and due date within the destination list and parent.
+
+A backup covers the lists and tasks visible to TaskStride. Google assigns new IDs and update times to recreated tasks. Import cannot recreate Google-managed links, assignments or recurring schedules. Lists with the same normalized name can merge when their original IDs are unavailable.
 
 ## Architecture
 

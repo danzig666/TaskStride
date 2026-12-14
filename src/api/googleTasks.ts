@@ -36,8 +36,9 @@ export class GoogleTasksRepository implements TaskRepository {
     }
     if (response.status === 401 && allowRetry && await this.onUnauthorized?.()) return this.request<T>(path, init, false)
     if (!response.ok) {
+      const body = await response.text()
       let details: unknown
-      try { details = await response.json() } catch { details = await response.text() }
+      try { details = JSON.parse(body) } catch { details = body }
       const messages: Record<number, string> = { 401: 'Your Google connection expired.', 403: 'Google denied this action.', 404: 'This task no longer exists.', 409: 'This task changed elsewhere.', 429: 'Google Tasks is busy. Try again shortly.' }
       throw new GoogleApiError(response.status, messages[response.status] ?? (response.status >= 500 ? 'Google Tasks is temporarily unavailable.' : 'The task could not be updated.'), details)
     }
