@@ -1,13 +1,13 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useVirtualizer } from '@tanstack/react-virtual'
+import { defaultRangeExtractor, useVirtualizer } from '@tanstack/react-virtual'
 import { DndContext, MouseSensor, TouchSensor, KeyboardSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core'
 import { SortableContext, arrayMove, sortableKeyboardCoordinates, verticalListSortingStrategy, useSortable } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import {
   ArrowUpRight, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight,
   Circle, Cloud, CloudOff, Command, Download, GripVertical, Inbox, Keyboard, Link2, ListTodo,
-  Mail, Menu, Moon, MoreHorizontal, Plus, RefreshCw, Search, Settings, Sparkles, Trash2, Upload, WifiOff, X,
+  Mail, Menu, Moon, MoreHorizontal, Pencil, Plus, RefreshCw, Search, Settings, Sparkles, Trash2, Upload, WifiOff, X,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { enUS, hu as huLocale } from 'date-fns/locale'
@@ -19,6 +19,7 @@ import { messages, type AppLocale } from './i18n'
 import { canMoveAcrossLists, inSmartView, reconcileTasks, searchTasks, sortByGoogleOrder, sortByPosition, type SmartView } from './lib/tasks'
 import { deleteBatch, type BatchProgress } from './lib/deleteBatch'
 import { GoogleApiError } from './api/googleTasks'
+import { InlineTaskEditor } from './InlineTaskEditor'
 import { TaskCleanup } from './TaskCleanup'
 import { deletionPlan } from './lib/cleanup'
 import { parseImportFile, planImport } from './lib/importTasks'
@@ -96,6 +97,23 @@ export default function App() {
   const [mobileMenu, setMobileMenu] = useState(false)
   const [commandOpen, setCommandOpen] = useState(false)
   const [cleanupStatus, setCleanupStatus] = useState<{ message: string; failed: boolean }>()
+  const [editingId, setEditingId] = useState<string>()
+  const editRow = useCallback((id: string, open: boolean) => {
+    if (open) selectTask(undefined)
+    // A previous save can finish after the user starts editing another row.
+    setEditingId(current => open ? id : current === id ? undefined : current)
+  }, [selectTask])
+  const saveRow = useCallback(async (task: TaskWithList, patch: TaskPatch) => {
+    const saved = await repository.patchTask(task.taskListId, task.id, patch)
+    await queryClient.cancelQueries({ queryKey: workspaceKey })
+    queryClient.setQueryData<WorkspaceData>(workspaceKey, current => current && ({
+      ...current,
+      tasks: current.tasks.map(item => item.id === task.id ? {
+        ...item, ...patch, ...saved, due: patch.due === null ? undefined : saved.due ?? patch.due ?? item.due,
+      } as TaskWithList : item),
+    }))
+    void queryClient.invalidateQueries({ queryKey: workspaceKey })
+  }, [queryClient])
   const [busy, setBusy] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
@@ -148,10 +166,17 @@ export default function App() {
     return grouped
   }, [data.tasks])
   const sortableTaskIds = useMemo(() => incomplete.map((task) => task.id), [incomplete])
+  const editingIndex = editingId ? sortableTaskIds.indexOf(editingId) : -1
   // TanStack Virtual manages its own mutable measurement functions.
   // eslint-disable-next-line react-hooks/incompatible-library
   const taskVirtualizer = useVirtualizer({
     count: incomplete.length,
+    // Preserve the draft when the user scrolls past the virtual window.
+    rangeExtractor: range => {
+      const indexes = defaultRangeExtractor(range)
+      if (editingIndex >= 0 && !indexes.includes(editingIndex)) indexes.push(editingIndex)
+      return indexes.sort((a, b) => a - b)
+    },
     getScrollElement: () => taskListViewport.current,
     estimateSize: () => density === 'compact' ? 52 : 76,
     getItemKey: (index) => incomplete[index].id,
@@ -475,8 +500,8 @@ export default function App() {
       <section className={`quick-add${composerOpen ? ' is-open' : ''}`} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null) && !quickTitle.trim()) setComposerOpen(false) }}><span className="quick-plus"><Plus /></span><input ref={quickInput} value={quickTitle} onChange={(event) => setQuickTitle(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') void createTask(); else if (event.key === 'Escape') { setComposerOpen(false); event.currentTarget.blur() } }} aria-label={m.addATask} placeholder={defaultListId ? m.addTask : m.createListFirst} disabled={!defaultListId || !online || !connected} /><div className="quick-actions"><label className="date-control"><CalendarDays /><span>{m.date}</span><input type="date" value={quickDate} onChange={(event) => setQuickDate(event.target.value)} aria-label={m.dueDate} /></label><kbd>N</kbd></div></section>
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}><SortableContext items={sortableTaskIds} strategy={verticalListSortingStrategy}><section className="task-list" aria-label="Tasks" ref={taskListViewport}>
         {!incomplete.length && !completed.length && <EmptyState view={smart} query={query} onAdd={focusComposer} />}
-        <div className="virtual-task-list" style={{ height: virtualTaskListHeight }}>{virtualTaskRows.map((virtualRow) => { const task = incomplete[virtualRow.index]; return <div className="virtual-task-row" data-index={virtualRow.index} key={task.id} ref={taskVirtualizer.measureElement} style={{ transform: `translateY(${virtualRow.start}px)` }}>{activeList || smart === 'all' ? <SortableTaskRow task={task} selected={selectedTaskId === task.id} showList={smart === 'all'} subtasks={subtasksByParent.get(task.id) ?? noSubtasks} onSelectTask={openTaskDetails} onToggleTask={toggleTask} /> : <TaskRow task={task} selected={selectedTaskId === task.id} showList={Boolean(smart)} subtasks={subtasksByParent.get(task.id) ?? noSubtasks} onSelectTask={openTaskDetails} onToggleTask={toggleTask} />}</div> })}</div>
-        {completed.length > 0 && <><button className="completed-heading"><ChevronDown /> Completed <span>{completed.length}</span></button>{completed.map((task) => <TaskRow key={task.id} task={task} selected={selectedTaskId === task.id} showList={Boolean(smart)} subtasks={noSubtasks} onSelectTask={openTaskDetails} onToggleTask={toggleTask} />)}</>}
+        <div className="virtual-task-list" style={{ height: virtualTaskListHeight }}>{virtualTaskRows.map((virtualRow) => { const task = incomplete[virtualRow.index]; return <div className="virtual-task-row" data-index={virtualRow.index} key={task.id} ref={taskVirtualizer.measureElement} style={{ transform: `translateY(${virtualRow.start}px)` }}>{activeList || smart === 'all' ? <SortableTaskRow task={task} selected={selectedTaskId === task.id} showList={smart === 'all'} subtasks={subtasksByParent.get(task.id) ?? noSubtasks} onSelectTask={openTaskDetails} onToggleTask={toggleTask} editing={editingId === task.id} canEdit={online && connected && !busy} onEdit={editRow} onSave={saveRow} /> : <TaskRow task={task} selected={selectedTaskId === task.id} showList={Boolean(smart)} subtasks={subtasksByParent.get(task.id) ?? noSubtasks} onSelectTask={openTaskDetails} onToggleTask={toggleTask} editing={editingId === task.id} canEdit={online && connected && !busy} onEdit={editRow} onSave={saveRow} />}</div> })}</div>
+        {completed.length > 0 && <><button className="completed-heading"><ChevronDown /> Completed <span>{completed.length}</span></button>{completed.map((task) => <TaskRow key={task.id} task={task} selected={selectedTaskId === task.id} showList={Boolean(smart)} subtasks={noSubtasks} onSelectTask={openTaskDetails} onToggleTask={toggleTask} editing={editingId === task.id} canEdit={online && connected && !busy} onEdit={editRow} onSave={saveRow} />)}</>}
       </section></SortableContext></DndContext>
     </main>
 
@@ -497,24 +522,32 @@ function SyncLabel({ state }: { state: SyncState }) { const m = messages[useUiSt
 function Booting() { const m = messages[useUiStore((store) => store.locale)]; return <main className="welcome"><div className="welcome-card" role="status" aria-live="polite"><span className="welcome-logo"><Check /></span><h1>TaskStride</h1><p className="welcome-lead">{m.syncing}</p></div></main> }
 function Welcome({ onConnect, edgeSignIn }: { onConnect: () => void; edgeSignIn: boolean }) { const m = messages[useUiStore((store) => store.locale)]; return <main className="welcome"><div className="welcome-card"><span className="welcome-logo"><Check /></span><h1>TaskStride</h1><p className="welcome-lead">{m.welcomeLead}</p><p>{edgeSignIn ? m.edgeSignInDetail : m.welcomePrivacy}</p><button className="primary-button" onClick={onConnect}>{edgeSignIn ? m.edgeSignInAction : m.connectGoogle} <ArrowUpRight /></button><button className="text-button" onClick={() => toast(m.welcomePrivacy)}>{m.howItWorks}</button></div></main> }
 
-type TaskRowProps = { task: TaskWithList; selected: boolean; showList: boolean; subtasks: GoogleTask[]; onSelectTask: (taskId: string) => void; onToggleTask: (task: TaskWithList) => void; dragHandle?: React.ReactNode }
+type TaskRowProps = {
+  editing: boolean
+  canEdit: boolean
+  onEdit: (id: string, open: boolean) => void
+  onSave: (task: TaskWithList, patch: TaskPatch) => Promise<void>
+  task: TaskWithList; selected: boolean; showList: boolean; subtasks: GoogleTask[]; onSelectTask: (taskId: string) => void; onToggleTask: (task: TaskWithList) => void; dragHandle?: React.ReactNode }
 
-const TaskRow = memo(function TaskRow({ task, selected, showList, subtasks, onSelectTask, onToggleTask, dragHandle }: TaskRowProps) {
+const TaskRow = memo(function TaskRow({ task, selected, showList, subtasks, onSelectTask, onToggleTask, dragHandle, editing, canEdit, onEdit, onSave }: TaskRowProps) {
   const locale = useUiStore((store) => store.locale); const m = messages[locale]
+  if (editing) return <InlineTaskEditor task={task} locale={locale} disabled={!canEdit} onSave={onSave} onClose={() => onEdit(task.id, false)} />
   const completedChildren = subtasks.filter((item) => item.status === 'completed').length
   const emailLink = task.links?.find((item) => item.type === 'email' && item.link && /^https?:\/\//i.test(item.link))
   const dueLabel = formatDue(task.due, new Date(), locale === 'hu' ? huLocale : enUS); const localizedDue = dueLabel === 'Today' ? m.today : dueLabel === 'Tomorrow' ? (locale === 'hu' ? 'Holnap' : 'Tomorrow') : dueLabel === 'Yesterday' ? (locale === 'hu' ? 'Tegnap' : 'Yesterday') : dueLabel
   const updatedAt = task.updated ? new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(task.updated)) : undefined
-  return <article className={`task-row ${selected ? 'selected' : ''} ${task.status === 'completed' ? 'is-complete' : ''}`} onClick={() => onSelectTask(task.id)} tabIndex={0} onKeyDown={(event) => event.key === 'Enter' && onSelectTask(task.id)}>
+  return <article className={`task-row ${selected ? 'selected' : ''} ${task.status === 'completed' ? 'is-complete' : ''}`} onClick={() => onSelectTask(task.id)} tabIndex={0} onKeyDown={event => { if (event.key === 'Enter' && event.target === event.currentTarget) { event.stopPropagation(); onSelectTask(task.id) } }}>
     {dragHandle}<button className="check" onClick={(event) => { event.stopPropagation(); onToggleTask(task) }} aria-label={`${task.status === 'completed' ? m.markIncomplete : m.complete} ${task.title}`}>{task.status === 'completed' && <Check />}</button>
     <div className="task-copy"><div className="task-title-line"><strong>{task.title}</strong>{emailLink?.link && <a className="task-email-link" draggable={false} href={emailLink.link} target="_blank" rel="noopener noreferrer" title={emailLink.description ?? m.openEmail} aria-label={`${m.openEmail}: ${emailLink.description ?? task.title}`} onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}><Mail /><span>{emailLink.description?.trim() || 'Gmail'}</span></a>}</div>{task.notes && <p>{task.notes}</p>}<div className="meta">{task.due && <span className={`due ${isOverdue(task.due) ? 'overdue' : dueLabel === 'Today' ? 'today' : ''}`}><CalendarDays />{localizedDue}</span>}{showList && <span>{task.taskListTitle}</span>}{updatedAt && <time dateTime={task.updated} title={task.updated}>{m.updated} {updatedAt}</time>}{subtasks.length > 0 && <span>{completedChildren}/{subtasks.length} {m.subtasks.toLocaleLowerCase(locale)}</span>}{task.assignmentInfo && <span className="source-badge">{task.assignmentInfo.surfaceType === 'DOCUMENT' ? 'Docs' : m.assigned}</span>}</div></div>
-    <button className="row-menu" aria-label={m.taskActions}><MoreHorizontal /></button>
+    <button className="row-menu" aria-label={`${m.editTask}: ${task.title}`} title={m.editTask} disabled={!canEdit}
+      onKeyDown={event => event.stopPropagation()} onMouseDown={event => event.stopPropagation()} onTouchStart={event => event.stopPropagation()}
+      onClick={event => { event.stopPropagation(); onEdit(task.id, true) }}><Pencil /></button>
   </article>
 })
 
 const SortableTaskRow = memo(function SortableTaskRow(props: Omit<TaskRowProps, 'dragHandle'>) {
   const m = messages[useUiStore((store) => store.locale)]
-  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: props.task.id })
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: props.task.id, disabled: props.editing })
   // Pointer and touch dragging live on the row; the keyboard activator keeps its own handle.
   const { onKeyDown, ...pointerListeners } = listeners ?? {}
   const dragged = useRef(false)

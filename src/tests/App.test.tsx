@@ -62,6 +62,41 @@ describe('TaskStride UI', () => {
     expect(screen.getByRole('button', { name: 'Reorder Review Q4 product brief' })).toHaveClass('drag-keyboard')
   })
 
+  it('saves only changed fields from the list and cancels an edit with Escape', async () => {
+    const user = userEvent.setup()
+    const repo = repositoryState.current as import('../api/mockTasks').MockTasksRepository
+    const patch = vi.spyOn(repo, 'patchTask')
+    renderApp()
+    await user.click(await screen.findByRole('button', { name: 'Edit task: Book dentist appointment' }))
+    const title = screen.getByLabelText('Task title')
+    expect(title).toHaveFocus()
+    await user.clear(title)
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    await user.clear(within(screen.getByRole('form', { name: 'Edit task' })).getByLabelText('Due date'))
+    await user.type(title, 'Dental visit{Enter}')
+    expect(patch).toHaveBeenCalledWith('personal', 'p1', { title: 'Dental visit', due: null })
+    await user.click(await screen.findByRole('button', { name: 'Edit task: Dental visit' }))
+    await user.type(screen.getByLabelText('Task title'), ' tomorrow{Escape}')
+    expect(screen.getByText('Dental visit')).toBeInTheDocument()
+    expect(patch).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('textbox', { name: 'Task details' })).not.toBeInTheDocument()
+  })
+
+  it('keeps an inline draft after a failed save on a completed task', async () => {
+    const user = userEvent.setup()
+    const repo = repositoryState.current as import('../api/mockTasks').MockTasksRepository
+    vi.spyOn(repo, 'patchTask').mockRejectedValueOnce(new Error('Unavailable'))
+    useUiStore.setState({ activeView: 'completed' })
+    renderApp()
+    await user.click(await screen.findByRole('button', { name: 'Edit task: Archive summer project notes' }))
+    await user.type(screen.getByLabelText('Notes'), 'Keep this')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    expect(screen.getByLabelText('Notes')).toHaveValue('Keep this')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('Keep this')).toBeInTheDocument()
+  })
+
   it('keeps the partial deletion count and error in Settings after reopening it', async () => {
     const user = userEvent.setup()
     const repo = repositoryState.current as import('../api/mockTasks').MockTasksRepository

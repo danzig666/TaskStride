@@ -98,3 +98,22 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, [tabindex]:fo
 .cleanup button { font-size: inherit; min-height: 40px; }
 .cleanup button:disabled { opacity: .5; cursor: default; }
 .cleanup svg { width: 16px; }
+
+.task-row .row-menu { opacity: 1; display: grid; place-items: center; padding: 0; width: 36px; min-height: 40px; margin-inline: -4px; border-radius: 9px; }
+.task-row .row-menu:hover { color: var(--accent); background: var(--accent-soft); }
+.task-row .row-menu:disabled, .inline-edit button:disabled { opacity: .45; cursor: default; }
+.inline-edit { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 12px; margin-block: 4px; border: 1px solid var(--focus); border-radius: 12px; background: var(--surface-2); color: var(--ink); font-size: 14px; cursor: auto; user-select: text; }
+.inline-edit input, .inline-edit textarea { min-width: 0; padding: 9px; background: var(--surface); color: inherit; border: 1px solid var(--border); border-radius: 7px; }
+.inline-edit > input { font-weight: 600; }
+.inline-edit textarea { resize: vertical; line-height: 1.4; }
+.inline-edit > div { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.inline-edit input[type="date"] { margin-right: auto; max-width: 100%; }
+.inline-edit button { min-height: 40px; padding: 0 11px; display: inline-flex; gap: 5px; align-items: center; border-radius: 8px; font-weight: 600; }
+.inline-edit button[type="submit"] { background: var(--accent); color: var(--surface); }
+.inline-edit button[type="button"]:hover { background: var(--accent-soft); }
+.inline-edit [role="alert"] { color: var(--danger); }
+@media (max-width: 480px) {
+  .inline-edit input, .inline-edit textarea { font-size: 16px; }
+  .inline-edit input[type="date"] { width: 100%; }
+  .inline-edit button { flex: 1; justify-content: center; min-height: 44px; }
+}
